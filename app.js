@@ -257,7 +257,7 @@ function scan(code,manual=false){
  try{
    unlockAudio();dismiss();
    const {r,duplicate}=acceptLocal(code);
-   result(duplicate?'warn':'success',duplicate?'GIÀ IMBARCATO':'IMBARCO REGISTRATO SUL TELEFONO',
+   result(duplicate?'warn':'success',duplicate?'GIÀ IMBARCATO':'IMBARCO CONFERMATO',
      [r.nome,r.cognome].filter(Boolean).join(' ')+' · '+r.pax+' pax · Ticket '+r.id);
    sound(duplicate?'GIA_USATO':'VALIDO');
  }catch(e){result('error','CHECK-IN NON REGISTRATO',e.name==='QuotaExceededError'?'Memoria locale piena.':e.message);sound('ERRORE');}
