@@ -17,10 +17,10 @@ function serverFreshness(){
   if(navigator.onLine===false){serverStatus('offline','Connessione assente');return;}
   if(serverMode==='online'&&Date.now()-serverLastReply>45000)serverStatus('unknown','Server: da verificare');
 }
-async function api(action,params={}){
+async function api(action,params={},background=false){
   const url=window.JBM_CONFIG?.apiUrl||'';
   if(!/^https:\/\/script\.google\.com\/macros\/s\/[^/]+\/exec$/.test(url))throw Error('Backend non configurato. Inserire in config.js l’URL /exec del progetto Apps Script del cliente.');
-  const request=++serverSequence;let replied=false;
+  const issuedToken=state.token,request=++serverSequence;let replied=false;
   if(!serverLastReply)serverStatus('pending','Server: connessione…');
   const slow=setTimeout(()=>{if(request===serverSequence)serverStatus('pending','Server: risposta lenta');},8000);
   const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),30000);
@@ -31,7 +31,7 @@ async function api(action,params={}){
     if(!d||typeof d.esito!=='string')throw Error('Risposta del server non valida.');
     replied=true;
     if(request===serverSequence){serverLastReply=Date.now();serverStatus(d.esito==='ERRORE'?'error':d.esito==='OCCUPATO'||d.esito==='ATTENDI'?'pending':'online',d.esito==='ERRORE'?'Server: errore':d.esito==='OCCUPATO'||d.esito==='ATTENDI'?'Server: occupato':'Server: online');}
-    if(d.esito==='SESSIONE_SCADUTA'){await reset();throw Error('Sessione scaduta. Accedi nuovamente.');}
+    if(d.esito==='SESSIONE_SCADUTA'){if(issuedToken!==state.token)throw Error('Sessione cambiata.');if(background){offline.auth=true;queueStatus();throw Error('Rinnova l’accesso per inviare i dati.');}await reset();throw Error('Sessione scaduta. Accedi nuovamente.');}
     if(['ERRORE','OCCUPATO','ATTENDI','ACCESSO_NEGATO'].includes(d.esito))throw Error(d.message||d.esito);
     return d;
   }catch(e){if(!replied&&request===serverSequence)serverStatus('offline',navigator.onLine===false?'Connessione assente':'Server: non raggiungibile');if(e.name==='AbortError'||e instanceof TypeError)throw Error('Risposta non ricevuta. L’operazione potrebbe essere stata registrata: aggiorna i dati prima di riprovare.');throw e;}
@@ -56,10 +56,10 @@ function dismiss(){for(const id of ['menuDialog','panelDialog'])if($(id).open)$(
 function result(kind,title,details=''){show('result');$('result').className=kind;$('result').replaceChildren(el('strong',title),el('span',details));}
 function el(tag,text,className){const e=document.createElement(tag);if(text!=null)e.textContent=text;if(className)e.className=className;return e;}
 async function reset(){clearManifest();state.uncertain.clear();dismiss();state.revision++;await stopCamera();show('menuButton',false);Object.assign(state,{token:'',operator:'',trip:null,port:'',snapshot:null,undo:null,closeId:''});show('workspace',false);show('login');show('operation',false);show('setup');show('history',false);$('password').value='';$('passengers').replaceChildren();$('historyContent').replaceChildren();show('result',false);}
-$('loginForm').onsubmit=e=>{e.preventDefault();guarded(async()=>{const d=await api('login',{operator:$('operator').value.trim(),password:$('password').value});state.token=d.token;state.operator=d.operator;$('password').value='';$('welcome').textContent=state.operator;show('login',false);show('workspace');show('menuButton');await loadTrips();});};
+$('loginForm').onsubmit=e=>{e.preventDefault();guarded(async()=>{const d=await api('login',{operator:$('operator').value.trim(),password:$('password').value});state.token=d.token;state.operator=d.operator;offline.auth=false;offline.error='';queueStatus();sendPending();$('password').value='';$('welcome').textContent=state.operator;show('login',false);show('workspace');show('menuButton');await loadTrips();});};
 async function loadTrips(){const d=await api('corse');$('trip').replaceChildren(new Option('Seleziona corsa',''));d.corse.forEach(t=>$('trip').add(new Option(dateLabel(t.date)+' · '+t.corsa,JSON.stringify(t))));$('port').replaceChildren(new Option('Seleziona prima la corsa',''));}
 $('trip').onchange=()=>guarded(async()=>{state.revision++;state.trip=$('trip').value?JSON.parse($('trip').value):null;state.port='';$('port').replaceChildren(new Option('Seleziona porto',''));if(!state.trip)return;const d=await api('porti');d.porti.forEach(p=>$('port').add(new Option(p,p)));});
-$('start').onclick=()=>guarded(async()=>{if(!$('trip').value||!$('port').value)throw Error('Seleziona corsa e porto.');state.revision++;state.trip=JSON.parse($('trip').value);state.port=$('port').value;clearManifest();const opened=await api('openBoarding',{manifest:true});state.closeId=crypto.randomUUID();result('','PRONTO ALLA LETTURA','Inquadra un biglietto.');$('tripDate').textContent=dateLabel(state.trip.date)+' · '+state.trip.nave;$('tripTitle').textContent=state.trip.corsa;$('portTitle').textContent='Porto di imbarco: '+state.port;if(opened.snapshot)applySnapshot(opened.snapshot,opened.revision);else await refresh(true);show('setup',false);show('operation');await view('scan');});
+$('start').onclick=()=>guarded(async()=>{if(!$('trip').value||!$('port').value)throw Error('Seleziona corsa e porto.');state.revision++;state.trip=JSON.parse($('trip').value);state.port=$('port').value;clearManifest();const openingEpoch=offline.epoch;const opened=await api('openBoarding',{manifest:true});if(opened.offlineProtocol!==1||!Array.isArray(opened.snapshot?.lista))throw Error('Aggiorna il deployment JBM Imbarco prima di aprire la postazione.');if(!offline.ready)throw Error(offline.error||'Memoria locale non disponibile.');state.closeId=crypto.randomUUID();result('','PRONTO ALLA LETTURA','Inquadra un biglietto.');$('tripDate').textContent=dateLabel(state.trip.date)+' · '+state.trip.nave;$('tripTitle').textContent=state.trip.corsa;$('portTitle').textContent='Porto di imbarco: '+state.port;if(opened.snapshot)applySnapshot(opened.snapshot,opened.revision,openingEpoch===offline.epoch);else await refresh(true);show('setup',false);show('operation');await view('scan');});
 $('logout').onclick=()=>guarded(async()=>{try{await api('logout');}finally{await reset();}});
 async function changeContext(onlyPort=false){clearManifest();dismiss();state.revision++;await stopCamera();state.snapshot=null;show('operation',false);show('setup');if(onlyPort){state.port='';$('port').focus();}else{state.trip=null;state.port='';await loadTrips();}}
 async function view(name){
@@ -67,8 +67,8 @@ async function view(name){
   const titles={manual:'Inserimento manuale',list:'Passeggeri',report:'Riepilogo e statistiche',history:'Storico ultime 50 corse',undo:'Sbarco',lookup:'Ricerca biglietto',settings:'Impostazioni'};
   document.querySelectorAll('.view').forEach(e=>e.hidden=e.id!==name);$('panelTitle').textContent=titles[name]||name;$('panelDialog').showModal();
   if(name==='history')await history();
-  if(name==='list'){await refresh(true);renderList();}
-  if(name==='report'){await refresh();renderReport();}
+  if(name==='list'){renderList();refresh().catch(()=>{});}
+  if(name==='report'){renderReport();refresh().catch(()=>{});}
   if(name==='manual')$('code').focus();
   if(name==='settings')$('operatorInfo').textContent='Operatore: '+state.operator;
   if(name==='undo'){state.undo=null;show('undoConfirm',false);$('undoDetails').replaceChildren();}
@@ -96,7 +96,7 @@ function clearManifest(){
   manifest.context='';manifest.version='';manifest.codes.clear();
 }
 function ticketCode(value){return String(value||'').trim().replace(/^tkt\s*([0-9]{6})$/i,'TKT$1');}
-function applySnapshot(snapshot,version=''){
+function applySnapshot(snapshot,version='',fresh=false){
   if(Array.isArray(snapshot.lista)){
     clearManifest();manifest.context=JSON.stringify(context());manifest.version=version;
     for(const entry of snapshot.lista){
@@ -105,18 +105,20 @@ function applySnapshot(snapshot,version=''){
         manifest.codes.set(value,manifest.codes.has(value)?null:entry);
       }
     }
+    for(const alias of snapshot.ambiguous||[])manifest.codes.set(ticketCode(alias),null);
   }else{
     manifest.version='';
     if(manifest.context===JSON.stringify(context()) && state.snapshot?.lista)
       snapshot.lista=state.snapshot.lista;
   }
   state.snapshot=snapshot;
+  mergeOffline(fresh);
   renderStats();
   if(state.view==='list')renderList();
   if(state.view==='report')renderReport();
   $('freshness').textContent='Aggiornato '+new Date().toLocaleTimeString('it-IT')+(snapshot.invalidi?' · '+snapshot.invalidi+' dati da verificare':'');
 }
-function applyBoardingReceipt(d,code){
+function applyBoardingReceipt(d,code,render=true){
   const stats=state.snapshot, entry=manifest.codes.get(ticketCode(code));
   if(!['VALIDO','GIA_USATO'].includes(d.esito) || !stats?.counts || manifest.context!==JSON.stringify(context()) ||
       !entry || entry.pax!==d.pax || entry.id!==d.ticket || entry.port!==d.port ||
@@ -128,7 +130,7 @@ function applyBoardingReceipt(d,code){
   stats.operatori[d.operator]=(stats.operatori[d.operator]||0)+d.pax;
   Object.assign(entry,{state:'imbarcati',operator:d.operator,time:d.time});
   manifest.version='';
-  renderStats();
+  if(render)renderStats();
   return true;
 }
 async function refresh(){
@@ -139,18 +141,23 @@ async function refresh(){
   refreshTask=entry;lastPollAt=Date.now();
   try{
     entry.promise=(async()=>{
-      const since=selected===manifest.context?manifest.version:'';
-      const d=await api('snapshot',{manifest:true,since});
-      if(selected!==JSON.stringify(context())||revision!==state.revision||!state.token||refreshTask!==entry)return;
+      const epoch=offline.epoch;
+      const confirmed=[...offline.events.values()].some(e=>sameGate(e)&&e.phase==='ack');
+      const since=selected===manifest.context&&!confirmed?manifest.version:'';
+      const d=await api('snapshot',{manifest:true,since},true);
+      if(epoch!==offline.epoch||selected!==JSON.stringify(context())||revision!==state.revision||!state.token||refreshTask!==entry)return;
       if(d.unchanged && since && d.revision===since){
         $('freshness').textContent='Verificato '+new Date().toLocaleTimeString('it-IT');
-      }else if(d.snapshot)applySnapshot(d.snapshot,d.revision);
+      }else if(d.snapshot)applySnapshot(d.snapshot,d.revision,true);
+      else throw Error('Lista incompleta.');
+      return true;
     })();
-    await entry.promise;
+    return await entry.promise;
   }catch(e){if(revision===state.revision)$('freshness').textContent='Dati non aggiornati · '+e.message;throw e;}
   finally{if(refreshTask===entry)refreshTask=null;}
 }
-setInterval(()=>{if(state.token&&state.port&&!state.busy&&!document.hidden)refresh().catch(()=>{});},15000);
+function pollOffline(){if(document.hidden||navigator.onLine===false||offline.auth)return;sendPending();if(state.token&&state.port&&manifest.context)refresh().catch(()=>{});}
+setInterval(pollOffline,15000);
 function renderStats(){$('stats').replaceChildren();for(const [k,label] of Object.entries({totale:'Prenotati',imbarcati:'Imbarcati',mancanti:'Mancanti'})){const b=el('button',null,'stat');b.append(el('strong',state.snapshot[k]),el('span',label));b.onclick=()=>guarded(async()=>{$('listState').value=k==='totale'?'all':k;await view(k==='totale'?'report':'list');});$('stats').append(b);}}
 function renderList(){if(!state.snapshot)return;const q=$('search').value.trim().toLowerCase(),filter=$('listState').value;const rows=(state.snapshot.lista||[]).filter(r=>r.state!=='annullati'&&(filter==='all'||r.state===filter)&&[r.id,r.nome,r.cognome].join(' ').toLowerCase().includes(q));$('passengers').replaceChildren();rows.forEach(r=>{const card=el('div',null,'passenger'),left=el('div');left.append(el('strong',r.nome+' '+r.cognome),el('p','Ticket '+r.id+' · '+r.pax+' pax'));left.append(el('p','Adulti '+r.counts[0]+' · Bambini '+r.counts[1]+' · Infant '+r.counts[2]),el('p',(r.port||state.port)+(r.time?' · '+new Date(r.time).toLocaleString('it-IT'):'')+(r.operator?' · '+r.operator:'')));if(r.telefono){const phone=el('a',r.telefono);phone.href='tel:'+r.telefono.replace(/[^+0-9]/g,'');left.append(phone);}card.append(left,el('span',r.state,'state'));$('passengers').append(card);});if(!rows.length)$('passengers').append(el('p','Nessun passeggero trovato.'));}
 $('search').oninput=renderList;$('listState').onchange=renderList;
@@ -242,32 +249,19 @@ $('torch').onclick=()=>guarded(()=>cameraTask(async()=>{if(!state.cameraOn)retur
 $('settingsTorch').onclick=()=>$('torch').click();
 function unlockAudio(){try{audio=audio||new(window.AudioContext||window.webkitAudioContext)();audio.resume();}catch(e){}}
 function scan(code,manual=false){
- code=String(code||'').trim();if(!code||state.busy||state.scanHold||Date.now()<boardingResumeAt)return;
+ code=String(code||'').trim();
+ if(!code||state.busy||state.scanHold||Date.now()<boardingResumeAt)return;
  const key=JSON.stringify(context())+'|'+code;
  if(!manual&&state.lastCode===key&&Date.now()-state.lastAt<2500)return;
- unlockAudio();return guarded(async()=>{
-  const scanStarted=Date.now();
-  state.scanHold=true;readSound();state.revision++;dismiss();const cached=manifest.context===JSON.stringify(context()) && manifest.codes.get(ticketCode(code));
-  result('pending','VERIFICA IN CORSO…',cached?[cached.nome,cached.cognome].filter(Boolean).join(' ')+' · '+cached.pax+' pax · Attendi conferma.':'Ricerca del biglietto sul server…');
-  try{
-   if(state.uncertain.has(key)){
-    const status=await api('lookup',{code});
-    if(status.esito==='TROVATO'){state.uncertain.delete(key);result('warn','IMBARCO GIÀ PRESENTE',status.nome+' '+status.cognome+' · '+status.pax+' pax · '+status.port);await refresh();return;}
-    if(status.esito==='NON_IMBARCATO'){state.uncertain.delete(key);result('warn','IMBARCO NON PRESENTE','Stato verificato: ripresenta il biglietto per registrarlo.');return;}
-    state.uncertain.delete(key);result('error','CHECK-IN NON CONSENTITO',labels[status.esito]||status.esito);return;
-   }
-   const d=await api('checkin',{code,quick:true});
-   state.revision++; // A list read started during this scan may predate the server write.
-   const details=(d.ticket?d.nome+' '+d.cognome+' · '+d.pax+' pax'+(d.counts?' · A '+d.counts[0]+' / B '+d.counts[1]+' / I '+d.counts[2]:'')+' · '+d.port+' · Ticket '+d.ticket:labels[d.esito]||d.esito);
-   result(d.esito==='VALIDO'?'success':d.esito==='GIA_USATO'?'warn':'error',d.esito==='VALIDO'?'IMBARCO CONFERMATO':d.esito==='GIA_USATO'?'GIÀ IMBARCATO':'CHECK-IN NON CONSENTITO',details);if(d.ticket){const name=el('div',d.nome+' '+d.cognome,'result-name');$('result').insertBefore(name,$('result').lastChild);$('result').lastChild.textContent=details.slice((d.nome+' '+d.cognome+' · ').length);}sound(d.esito);
-   if(d.esito==='VALIDO')$('result').append(el('small','Conferma online in '+((Date.now()-scanStarted)/1000).toFixed(1).replace('.',',')+' s'));
-   if(d.snapshot)applySnapshot(d.snapshot);else if(!applyBoardingReceipt(d,code))refresh().catch(()=>{});
-  }catch(e){state.uncertain.add(key);result('warn','ESITO DA VERIFICARE',e.message+' Ripresentando il biglietto verrà verificato lo stato, senza registrarlo di nuovo.');sound('ERRORE');}
-  finally{
-    state.lastCode=key;state.lastAt=Date.now();state.scanHold=false;$('code').value='';
-    if(state.token && state.port && !document.hidden && Date.now()-lastPollAt>=15000)refresh().catch(()=>{});
-  }
- });
+ state.scanHold=true;
+ try{
+   unlockAudio();dismiss();
+   const {r,duplicate}=acceptLocal(code);
+   result(duplicate?'warn':'success',duplicate?'GIÀ IMBARCATO':'IMBARCO REGISTRATO SUL TELEFONO',
+     [r.nome,r.cognome].filter(Boolean).join(' ')+' · '+r.pax+' pax · Ticket '+r.id);
+   sound(duplicate?'GIA_USATO':'VALIDO');
+ }catch(e){result('error','CHECK-IN NON REGISTRATO',e.name==='QuotaExceededError'?'Memoria locale piena.':e.message);sound('ERRORE');}
+ finally{state.lastCode=key;state.lastAt=Date.now();state.scanHold=false;$('code').value='';}
 }
 $('scanForm').onsubmit=e=>{e.preventDefault();scan($('code').value,true);};
 $('lookupForm').onsubmit=e=>{e.preventDefault();guarded(async()=>{const d=await api('lookup',{code:$('lookupCode').value.trim()});$('lookupDetails').textContent=(d.esito==='TROVATO'?'GIÀ IMBARCATO':labels[d.esito]||d.esito)+(d.ticket?' · '+d.nome+' '+d.cognome+' · '+d.pax+' pax · '+d.port:'');});};
@@ -282,6 +276,7 @@ async function resumeAfterSbarco(wasOn){
  else if(video?.paused)await video.play();
 }
 $('undoConfirm').onclick=()=>guarded(async()=>{
+ if(unsettledGate())throw Error('Completa gli invii e verifica gli esiti di questo porto prima dello sbarco.');
  if(!state.undo||!confirm('Confermare lo sbarco nel porto '+state.port+'?'))return;
  const request={...state.undo},selected=JSON.stringify(context()),wasOn=state.cameraOn;
  state.revision++;
@@ -310,10 +305,11 @@ $('undoConfirm').onclick=()=>guarded(async()=>{
  dismiss();
  result('success','SBARCO CONFERMATO',(d.nome||'')+' '+(d.cognome||'')+' · '+d.pax+' pax · '+(d.port||request.port)+' · Rimuovi il QR dalla fotocamera.');
  sound('VALIDO');
- if(d.snapshot)applySnapshot(d.snapshot);else refresh().catch(()=>{});
+ for(const e of offline.events.values())if(sameGate(e)&&e.phase==='ack'&&e.code===d.ticket)removeEvent(e);
+ manifest.version='';offline.epoch++;refresh().catch(()=>{});
  try{await resumeAfterSbarco(wasOn);}catch(e){notify('Sbarco confermato. '+cameraMessage(e)+' Premi Avvia fotocamera per riprovare.');}
 });
-$('close').onclick=()=>guarded(async()=>{if(!state.port)throw Error('Nessun imbarco aperto.');if(!confirm('Salvare il riepilogo di '+state.port+' e terminare questa postazione?'))return;const d=await api('close',{requestId:state.closeId});if(d.esito!=='OK')throw Error(d.esito);clearManifest();dismiss();state.revision++;await stopCamera();state.trip=null;state.port='';state.snapshot=null;show('operation',false);show('setup');notify('Riepilogo salvato nello storico.');await loadTrips();});
+$('close').onclick=()=>guarded(async()=>{if(!state.port)throw Error('Nessun imbarco aperto.');if(unsettledGate())throw Error('Prima della chiusura attendi gli invii e verifica gli esiti di questo porto.');if(!confirm('Salvare il riepilogo di '+state.port+' e terminare questa postazione?'))return;const d=await api('close',{requestId:state.closeId});if(d.esito!=='OK')throw Error(d.esito);clearManifest();dismiss();state.revision++;await stopCamera();state.trip=null;state.port='';state.snapshot=null;show('operation',false);show('setup');notify('Riepilogo salvato nello storico.');await loadTrips();});
 let historyRows=[];
 function renderHistory(){
  const query=$('historySearch').value.trim().toLocaleLowerCase('it-IT');
@@ -341,14 +337,14 @@ async function history(){
 $('historySearch').oninput=renderHistory;
 $('historySetup').onclick=()=>guarded(()=>view('history'));
 document.addEventListener('visibilitychange',()=>{if(document.hidden)stopCamera().catch(e=>notify(cameraMessage(e)));else if(state.token&&state.port)refresh().catch(e=>notify(e.message));});
-window.addEventListener('offline',()=>notify('Connessione assente. Nessun imbarco può essere confermato.'));
+window.addEventListener('offline',()=>notify('Connessione assente. La scansione usa la lista locale.'));
 
 function viewport(){document.documentElement.style.setProperty('--app-height',Math.round(window.visualViewport?.height||innerHeight)+'px');}
 window.visualViewport?.addEventListener('resize',viewport);window.addEventListener('resize',viewport);viewport();
 serverStatus('unknown','Server: da verificare');serverFreshness();
 setInterval(serverFreshness,10000);
 window.addEventListener('offline',()=>{serverSequence++;serverStatus('offline','Connessione assente');});
-window.addEventListener('online',()=>serverStatus('unknown','Server: da verificare'));
+window.addEventListener('online',()=>{serverStatus('unknown','Server: da verificare');pollOffline();});
 document.addEventListener('visibilitychange',serverFreshness);
 
 // Zebra/DataWedge keyboard output: suffix Enter, outside editable controls.
@@ -360,3 +356,6 @@ document.addEventListener('keydown',e=>{
  if(e.key==='Enter'){if(wedge){e.preventDefault();scan(wedge,true);wedge='';}return;}
  if(e.key.length===1)wedge=(wedge+e.key).slice(-2048);
 });
+
+$('renewLogin').onclick=()=>guarded(reset);
+initialiseOffline();
