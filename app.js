@@ -95,7 +95,9 @@ const manifest={context:'',version:'',codes:new Map()};
 function clearManifest(){
   manifest.context='';manifest.version='';manifest.codes.clear();
 }
-function ticketCode(value){return String(value||'').trim().replace(/^tkt\s*([0-9]{6})$/i,'TKT$1');}
+function ticketCode(value){const text=String(value||'').trim();
+  if(/^tkt-[a-z]+-\d{6,}$/i.test(text))return text.toUpperCase();
+  return text.replace(/^tkt\s*([0-9]{6})$/i,'TKT$1');}
 function applySnapshot(snapshot,version='',fresh=false){
   if(Array.isArray(snapshot.lista)){
     clearManifest();manifest.context=JSON.stringify(context());manifest.version=version;
@@ -258,14 +260,16 @@ function scan(code,manual=false){
    unlockAudio();dismiss();
    const {r,duplicate}=acceptLocal(code);
    result(duplicate?'warn':'success',duplicate?'GIÀ IMBARCATO':'IMBARCO CONFERMATO',
-     [r.nome,r.cognome].filter(Boolean).join(' ')+' · '+r.pax+' pax · Ticket '+r.id);
+     r.pax+' pax · Adulti '+r.counts[0]+' / Bambini '+r.counts[1]+' / Infant '+r.counts[2]+' · '+(r.port||state.port)+' · Ticket '+r.id);
+   const name=el('div',[r.nome,r.cognome].filter(Boolean).join(' '),'result-name');
+   $('result').insertBefore(name,$('result').lastChild);
    sound(duplicate?'GIA_USATO':'VALIDO');
  }catch(e){result('error','CHECK-IN NON REGISTRATO',e.name==='QuotaExceededError'?'Memoria locale piena.':e.message);sound('ERRORE');}
  finally{state.lastCode=key;state.lastAt=Date.now();state.scanHold=false;$('code').value='';}
 }
 $('scanForm').onsubmit=e=>{e.preventDefault();scan($('code').value,true);};
-$('lookupForm').onsubmit=e=>{e.preventDefault();guarded(async()=>{const d=await api('lookup',{code:$('lookupCode').value.trim()});$('lookupDetails').textContent=(d.esito==='TROVATO'?'GIÀ IMBARCATO':labels[d.esito]||d.esito)+(d.ticket?' · '+d.nome+' '+d.cognome+' · '+d.pax+' pax · '+d.port:'');});};
-$('undoForm').onsubmit=e=>{e.preventDefault();guarded(async()=>{state.undo=null;show('undoConfirm',false);const code=$('undoCode').value.trim(),d=await api('lookup',{code});$('undoDetails').textContent=d.esito==='TROVATO'?d.nome+' '+d.cognome+' · '+d.pax+' pax · Ticket '+d.ticket:labels[d.esito]||d.esito;if(d.esito==='TROVATO'){state.undo={code,...context()};show('undoConfirm');}});};
+$('lookupForm').onsubmit=e=>{e.preventDefault();guarded(async()=>{const d=await api('lookup',{code:ticketCode($('lookupCode').value)});$('lookupDetails').textContent=(d.esito==='TROVATO'?'GIÀ IMBARCATO':labels[d.esito]||d.esito)+(d.ticket?' · '+d.nome+' '+d.cognome+' · '+d.pax+' pax · '+d.port:'');});};
+$('undoForm').onsubmit=e=>{e.preventDefault();guarded(async()=>{state.undo=null;show('undoConfirm',false);const code=ticketCode($('undoCode').value),d=await api('lookup',{code});$('undoDetails').textContent=d.esito==='TROVATO'?d.nome+' '+d.cognome+' · '+d.pax+' pax · Ticket '+d.ticket:labels[d.esito]||d.esito;if(d.esito==='TROVATO'){state.undo={code,...context()};show('undoConfirm');}});};
 // Keep the healthy camera stream alive while leaving the sbarco panel.
 async function resumeAfterSbarco(wasOn){
  if(!wasOn||document.hidden||!state.token||!state.port)return;
