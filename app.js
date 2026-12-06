@@ -68,7 +68,7 @@ function showDayTrips(){
   const hour=trip=>trip.corsa.split(' + ')[0].match(/-(\d{4})$/)?.[1]||'9999';
   const trips=availableTrips.filter(t=>t.date===day)
     .sort((a,b)=>hour(a).localeCompare(hour(b))||a.corsa.localeCompare(b.corsa,'it'));
-  for(const trip of trips)$('trip').add(new Option(trip.corsa,JSON.stringify(trip)));
+  for(const trip of trips)$('trip').add(new Option(trip.label||trip.corsa,JSON.stringify(trip)));
 }
 async function loadTrips(){
   const select=$('tripDay'), previous=select.value;
@@ -104,7 +104,7 @@ $('trip').onchange=async()=>{
     for(const port of d.porti)if(!salina.has(port))select.add(new Option(port,port));
   }catch(e){if(revision===state.revision)notify(e.message);}
 };
-$('start').onclick=()=>guarded(async()=>{if(!$('trip').value||!$('port').value)throw Error('Seleziona corsa e porto.');$('setup').inert=true;try{state.revision++;state.trip=JSON.parse($('trip').value);state.port=$('port').value;clearManifest();const openingEpoch=offline.epoch;const opened=await api('openBoarding',{manifest:true});if(opened.offlineProtocol!==1||!Array.isArray(opened.snapshot?.lista))throw Error('Aggiorna il deployment JBM Imbarco prima di aprire la postazione.');if(!offline.ready)throw Error(offline.error||'Memoria locale non disponibile.');state.closeId=crypto.randomUUID();result('','PRONTO ALLA LETTURA','Inquadra un biglietto.');$('tripDate').textContent=dateLabel(state.trip.date)+' · '+state.trip.nave;$('tripTitle').textContent=state.trip.corsa;$('portTitle').textContent='Porto di imbarco: '+state.port;if(opened.snapshot)applySnapshot(opened.snapshot,opened.revision,openingEpoch===offline.epoch);else await refresh(true);show('setup',false);show('operation');await view('scan');}finally{$('setup').inert=false;}});
+$('start').onclick=()=>guarded(async()=>{if(!$('trip').value||!$('port').value)throw Error('Seleziona corsa e porto.');$('setup').inert=true;try{state.revision++;state.trip=JSON.parse($('trip').value);state.port=$('port').value;clearManifest();const openingEpoch=offline.epoch;const opened=await api('openBoarding',{manifest:true});if(opened.offlineProtocol!==1||!Array.isArray(opened.snapshot?.lista))throw Error('Aggiorna il deployment JBM Imbarco prima di aprire la postazione.');if(!offline.ready)throw Error(offline.error||'Memoria locale non disponibile.');state.closeId=crypto.randomUUID();result('','PRONTO ALLA LETTURA','Inquadra un biglietto.');$('tripDate').textContent=dateLabel(state.trip.date)+' · '+state.trip.nave;$('tripTitle').textContent=state.trip.label||state.trip.corsa;$('portTitle').textContent='Porto di imbarco: '+state.port;if(opened.snapshot)applySnapshot(opened.snapshot,opened.revision,openingEpoch===offline.epoch);else await refresh(true);show('setup',false);show('operation');await view('scan');}finally{$('setup').inert=false;}});
 $('logout').onclick=()=>guarded(async()=>{try{await api('logout');}finally{await reset();}});
 async function changeContext(onlyPort=false){clearManifest();dismiss();state.revision++;await stopCamera();state.snapshot=null;show('operation',false);show('setup');if(onlyPort){state.port='';$('port').focus();}else{state.trip=null;state.port='';await loadTrips();}}
 async function view(name){
@@ -236,6 +236,20 @@ $('print').onclick=()=>window.print();
 let cameraQueue=Promise.resolve(),cameraGeneration=0,torch=false;
 const cameraStatus=$('cameraStatus');
 function cameraTask(task){const next=cameraQueue.then(task);cameraQueue=next.catch(()=>{});return next;}
+// A mobile browser can report an active stream after the preview has stopped delivering frames.
+async function recoverForceCamera(){
+ if(document.hidden||!state.port||!state.token)return;
+ await resumeAfterSbarco(true);
+ const generation=cameraGeneration, video=$('reader').querySelector('video');
+ if(!video||typeof video.currentTime!=='number')return;
+ const initialTime=video.currentTime;
+ setTimeout(async()=>{
+   if(cameraGeneration!==generation||document.hidden||!state.cameraOn||!state.port||state.view!=='scan')return;
+   if(video.currentTime>initialTime&&!video.paused)return;
+   try{await stopCamera();if(!document.hidden&&state.port)await startCamera();}
+   catch(e){notify(cameraMessage(e));}
+ },900);
+}
 function cameraMessage(e){
   const text=String(e?.message||e||'Errore fotocamera');
   if(/NotAllowed|PermissionDenied|permission denied/i.test(text))return 'Accesso alla fotocamera negato. Consenti la fotocamera nelle impostazioni del sito.';
@@ -295,7 +309,7 @@ $('cameraStop').onclick=()=>guarded(stopCamera);
 $('torch').onclick=()=>guarded(()=>cameraTask(async()=>{if(!state.cameraOn)return;const next=!torch;await state.camera.applyVideoConstraints({advanced:[{torch:next}]});torch=next;}));
 $('settingsTorch').onclick=()=>$('torch').click();
 function unlockAudio(){try{audio=audio||new(window.AudioContext||window.webkitAudioContext)();audio.resume();}catch(e){}}
-function scan(code,manual=false){
+async function scan(code,manual=false){
  code=String(code||'').trim();
  if(!code||state.busy||state.scanHold||Date.now()<boardingResumeAt)return;
  const key=JSON.stringify(context())+'|'+code;
@@ -303,7 +317,25 @@ function scan(code,manual=false){
  state.scanHold=true;
  try{
    unlockAudio();dismiss();
-   const accepted=acceptLocal(code);
+   let accepted=acceptLocal(code);
+   if(accepted.confirmation){
+     const wasOn=state.cameraOn, signature=accepted.confirmation, gate=JSON.stringify(context()), session=state.token;
+     const dialog=$('forceDialog');
+     $('forceDetails').textContent='Ticket '+accepted.r.id+' · Porto sul biglietto: '+accepted.r.port+' · Imbarco attuale: '+state.port;
+     dialog.returnValue='cancel';
+     const confirmed=await new Promise(resolve=>{
+       dialog.onclose=()=>{dialog.onclose=null;resolve(dialog.returnValue==='force');};
+       dialog.showModal();
+     });
+     try{
+       if(!confirmed){notify('Imbarco forzato annullato.');return;}
+       if(session!==state.token||gate!==JSON.stringify(context()))throw Error('Postazione cambiata. Scansiona di nuovo.');
+       accepted=acceptLocal(code,signature);
+       if(accepted.confirmation)throw Error('I dati del biglietto sono cambiati. Scansiona di nuovo.');
+     }finally{
+       if(wasOn)recoverForceCamera().catch(e=>notify(cameraMessage(e)));
+     }
+   }
    if(!accepted)return;
    const {r,duplicate}=accepted;
    result(duplicate?'warn':'success',duplicate?'GIÀ IMBARCATO':'IMBARCO CONFERMATO',
@@ -324,7 +356,9 @@ async function resumeAfterSbarco(wasOn){
  const tracks=video?.srcObject?.getVideoTracks?.();
  if(state.cameraOn&&tracks?.some(t=>t.readyState==='ended'))await stopCamera();
  if(!state.cameraOn)await startCamera();
- else if(video?.paused)await video.play();
+ else if(video?.paused){
+   try{await video.play();}catch(e){await stopCamera();await startCamera();}
+ }
 }
 $('undoConfirm').onclick=()=>guarded(async()=>{
  if(unsettledGate())throw Error('Completa gli invii e verifica gli esiti di questo porto prima dello sbarco.');
@@ -387,7 +421,17 @@ async function history(){
 }
 $('historySearch').oninput=renderHistory;
 $('historySetup').onclick=()=>guarded(()=>view('history'));
-document.addEventListener('visibilitychange',()=>{if(document.hidden)stopCamera().catch(e=>notify(cameraMessage(e)));else if(state.token&&state.port)refresh().catch(e=>notify(e.message));});
+let resumeVisible=false;
+document.addEventListener('visibilitychange',()=>{
+ if(document.hidden){
+   resumeVisible=state.cameraOn && Boolean(state.port);
+   if($('forceDialog').open)$('forceDialog').close('cancel');
+   stopCamera().catch(e=>notify(cameraMessage(e)));
+ }else if(state.token&&state.port){
+   if(resumeVisible){resumeVisible=false;cameraQueue.then(()=>resumeAfterSbarco(true)).catch(e=>notify(cameraMessage(e)));}
+   refresh().catch(e=>notify(e.message));
+ }
+});
 window.addEventListener('offline',()=>notify('Connessione assente. La scansione usa la lista locale.'));
 
 function viewport(){document.documentElement.style.setProperty('--app-height',Math.round(window.visualViewport?.height||innerHeight)+'px');}

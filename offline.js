@@ -76,7 +76,7 @@ function mergeOffline(fresh){
   }
   queueStatus();
 }
-function acceptLocal(code){
+function acceptLocal(code,approval){
   if(!offline.ready)throw Error(offline.error||'Memoria locale non pronta.');
   if(manifest.context!==JSON.stringify(context())||!Array.isArray(state.snapshot?.lista))throw Error('Apri l’imbarco e scarica la lista.');
   const key=ticketCode(code);
@@ -86,7 +86,7 @@ function acceptLocal(code){
   if(manifest.codes.get(ticketCode(r.id))!==r||manifest.codes.get(ticketCode(r.qr))!==r)throw Error('Codice ambiguo nella lista.');
   if(r.state==='annullati')throw Error('Biglietto annullato.');
   for(const e of offline.events.values()){
-    if(e.date===state.trip?.date&&e.corsa===state.trip?.corsa&&e.code===r.id&&(sameGate(e)||r.alternate||/^salina/i.test(state.port)&&/^salina/i.test(e.port))){
+    if(e.date===state.trip?.date&&e.corsa===state.trip?.corsa&&e.code===r.id&&(sameGate(e)||r.alternate||(state.snapshot.boardingPiers||[]).includes(e.port)&&(state.snapshot.boardingPiers||[]).includes(state.port)||/^salina/i.test(state.port)&&/^salina/i.test(e.port))){
       if(e.phase==='review')throw Error('Biglietto da verificare. Consulta gli esiti di sincronizzazione.');
       return {duplicate:true,r};
     }
@@ -95,7 +95,10 @@ function acceptLocal(code){
   if(r.state!=='mancanti'||!Array.isArray(r.counts)||r.counts.length!==3||
      !r.counts.every(n=>Number.isSafeInteger(n)&&n>=0)||r.pax<=0||
      r.counts.reduce((x,y)=>x+y,0)!==r.pax)throw Error('Dati passeggeri non validi.');
-  if(r.alternate&&!window.confirm('Porto d’imbarco diverso. Biglietto per '+r.port+'. Forzare il check-in a '+state.port+'?'))return null;
+  if(r.alternate){
+    const signature=JSON.stringify([state.token,context(),r.id,r.qr,r.port,r.counts,r.pax]);
+    if(approval!==signature)return {confirmation:signature,r};
+  }
   const e={id:crypto.randomUUID(),...context(),code:r.id,qr:r.qr,pax:r.pax,
     counts:r.counts.slice(),at:Date.now(),operator:state.operator,phase:'pending',force:!!r.alternate};
   storeEvent(e);paintPending(e);queueStatus();
