@@ -5,7 +5,7 @@ const labels={VALIDO:'IMBARCO REGISTRATO',GIA_USATO:'GIÀ IMBARCATO IN QUESTO PO
 let noticeTimer,audio,boardingResumeAt=0;
 function notify(message){$('notice').textContent=message;show('notice');clearTimeout(noticeTimer);noticeTimer=setTimeout(()=>show('notice',false),7000);}
 function dateLabel(v){return /^\d{4}-\d{2}-\d{2}$/.test(v)?v.split('-').reverse().join('/'):v;}
-function context(){return {date:state.trip?.date,corsa:state.trip?.corsa,port:state.port};}
+function context(){return {date:state.trip?.date,corsa:state.trip?.corsa,port:state.port,...(state.round>1?{round:state.round}:{})};}
 // Server status uses actual API responses; no additional requests or write retries.
 let serverSequence=0,serverLastReply=0,serverMode='unknown';
 function serverStatus(mode,message){
@@ -55,10 +55,11 @@ function readSound(){
 function dismiss(){for(const id of ['menuDialog','panelDialog'])if($(id).open)$(id).close();state.view='scan';$('menuButton').setAttribute('aria-expanded','false');}
 function result(kind,title,details=''){show('result');$('result').className=kind;$('result').replaceChildren(el('strong',title),el('span',details));}
 function el(tag,text,className){const e=document.createElement(tag);if(text!=null)e.textContent=text;if(className)e.className=className;return e;}
-async function reset(){clearManifest();state.uncertain.clear();dismiss();state.revision++;await stopCamera();show('menuButton',false);Object.assign(state,{token:'',operator:'',trip:null,port:'',snapshot:null,undo:null,closeId:''});show('workspace',false);show('login');show('operation',false);show('setup');show('history',false);$('password').value='';$('passengers').replaceChildren();$('historyContent').replaceChildren();show('result',false);}
-$('loginForm').onsubmit=e=>{e.preventDefault();guarded(async()=>{const d=await api('login',{operator:$('operator').value.trim(),password:$('password').value});state.token=d.token;state.operator=d.operator;offline.auth=false;offline.error='';queueStatus();sendPending();$('password').value='';$('welcome').textContent=state.operator;show('login',false);show('workspace');show('menuButton');await loadTrips();});};
+async function reset(){if(typeof resetJourney==='function')resetJourney();clearManifest();state.uncertain.clear();dismiss();state.revision++;await stopCamera();show('menuButton',false);Object.assign(state,{token:'',operator:'',trip:null,port:'',snapshot:null,undo:null,closeId:''});show('workspace',false);show('login');show('operation',false);show('setup');show('history',false);$('password').value='';$('passengers').replaceChildren();$('historyContent').replaceChildren();show('result',false);}
+$('loginForm').onsubmit=e=>{e.preventDefault();guarded(async()=>{const d=await api('login',{operator:$('operator').value.trim(),password:$('password').value});state.token=d.token;state.operator=d.operator;state.readonly=!!d.readonly;offline.auth=false;offline.error='';queueStatus();if(!state.readonly)sendPending();$('password').value='';$('welcome').textContent=state.operator;show('login',false);show('workspace');show('menuButton');show('setup',false);show('situationPanel',false);show('moduleHome');show('goGate',!state.readonly);if(typeof afterJourneyLogin==='function')afterJourneyLogin();});};
 let availableTrips=[];
 function showDayTrips(){
+  state.round=1;state.rounds={};show('roundField',false);$('start').disabled=false;
   const day=$('tripDay').value;
   state.revision++;
   state.trip=null;
@@ -68,7 +69,13 @@ function showDayTrips(){
   const hour=trip=>trip.corsa.split(' + ')[0].match(/-(\d{4})$/)?.[1]||'9999';
   const trips=availableTrips.filter(t=>t.date===day)
     .sort((a,b)=>hour(a).localeCompare(hour(b))||a.corsa.localeCompare(b.corsa,'it'));
-  for(const trip of trips)$('trip').add(new Option(trip.label||trip.corsa,JSON.stringify(trip)));
+  for(const trip of trips){
+    let label=trip.label||trip.corsa;
+    if(trip.label && trips.some(other=>other!==trip && other.label===trip.label)){
+      label += ' · '+[trip.time,trip.nave].filter(Boolean).join(' · ');
+    }
+    $('trip').add(new Option(label,JSON.stringify(trip)));
+  }
 }
 async function loadTrips(){
   const select=$('tripDay'), previous=select.value;
@@ -87,6 +94,7 @@ async function loadTrips(){
 $('tripDay').onchange=showDayTrips;
 $('trip').onchange=async()=>{
   const revision=++state.revision;
+  state.round=1;state.rounds={};show('roundField',false);$('start').disabled=false;
   state.trip=$('trip').value?JSON.parse($('trip').value):null;
   state.port='';
   $('port').replaceChildren(new Option('Seleziona porto',''));
@@ -94,6 +102,7 @@ $('trip').onchange=async()=>{
   try{
     const d=await api('porti');
     if(revision!==state.revision)return;
+    state.rounds=d.rounds||{};
     const select=$('port'), grouped=new Set();
     for(const group of d.portGroups||[]){
       const section=document.createElement('optgroup');
@@ -107,7 +116,7 @@ $('trip').onchange=async()=>{
     for(const port of d.porti)if(!grouped.has(port))select.add(new Option(port,port));
   }catch(e){if(revision===state.revision)notify(e.message);}
 };
-$('start').onclick=()=>guarded(async()=>{if(!$('trip').value||!$('port').value)throw Error('Seleziona corsa e porto.');$('setup').inert=true;try{state.revision++;state.trip=JSON.parse($('trip').value);state.port=$('port').value;clearManifest();const openingEpoch=offline.epoch;const opened=await api('openBoarding',{manifest:true});if(opened.offlineProtocol!==1||!Array.isArray(opened.snapshot?.lista))throw Error('Aggiorna il deployment JBM Imbarco prima di aprire la postazione.');if(!offline.ready)throw Error(offline.error||'Memoria locale non disponibile.');state.closeId=crypto.randomUUID();result('','PRONTO ALLA LETTURA','Inquadra un biglietto.');$('tripDate').textContent=dateLabel(state.trip.date)+' · '+state.trip.nave;$('tripTitle').textContent=state.trip.label||state.trip.corsa;$('portTitle').textContent='Porto di imbarco: '+state.port;if(opened.snapshot)applySnapshot(opened.snapshot,opened.revision,openingEpoch===offline.epoch);else await refresh(true);show('setup',false);show('operation');await view('scan');}finally{$('setup').inert=false;}});
+$('start').onclick=()=>guarded(async()=>{if(!$('trip').value||!$('port').value)throw Error('Seleziona corsa e porto.');$('setup').inert=true;try{state.revision++;state.trip=JSON.parse($('trip').value);state.port=$('port').value;clearManifest();const openingEpoch=offline.epoch;const opened=await api('openBoarding',{manifest:true});if(opened.offlineProtocol!==1||!Array.isArray(opened.snapshot?.lista))throw Error('Aggiorna il deployment JBM Imbarco prima di aprire la postazione.');if(!offline.ready)throw Error(offline.error||'Memoria locale non disponibile.');state.closeId=crypto.randomUUID();result('','PRONTO ALLA LETTURA','Inquadra un biglietto.');$('tripDate').textContent=dateLabel(state.trip.date)+' · '+state.trip.nave;$('tripTitle').textContent=state.trip.label||state.trip.corsa;$('portTitle').textContent='Porto di imbarco: '+state.port+(state.rounds?.[state.port]?' · Controllo '+(state.round||1)+' di '+state.rounds[state.port].length:'');if(opened.snapshot)applySnapshot(opened.snapshot,opened.revision,openingEpoch===offline.epoch);else await refresh(true);show('setup',false);show('operation');if(typeof warmJourney==='function')warmJourney(state.trip);await view('scan');}finally{$('setup').inert=false;}});
 $('logout').onclick=()=>guarded(async()=>{try{await api('logout');}finally{await reset();}});
 async function changeContext(onlyPort=false){clearManifest();dismiss();state.revision++;await stopCamera();state.snapshot=null;show('operation',false);show('setup');if(onlyPort){state.port='';$('port').focus();}else{state.trip=null;state.port='';await loadTrips();}}
 async function view(name){
@@ -126,11 +135,14 @@ document.querySelectorAll('[data-dismiss]').forEach(b=>b.onclick=dismiss);
 for(const id of ['menuDialog','panelDialog'])$(id).addEventListener('close',()=>{if(!$('menuDialog').open&&!$('panelDialog').open)state.view='scan';});
 document.querySelectorAll('[data-action]').forEach(b=>b.onclick=()=>guarded(async()=>{
  const a=b.dataset.action;
+ if(a==='situation'||a==='returns')return openJourney(a==='returns');
+ if(state.readonly && a!=='operator')throw Error('Accesso di sola consultazione.');
+ if(!state.port && a==='trip'){show('moduleHome',false);show('situationPanel',false);}
  if(['operator','cameraSettings','sound'].includes(a))return view('settings');
  if(a==='history')return view('history');
- if(a==='trip')return changeContext();
+ if(a==='trip'){show('moduleHome',false);return changeContext();}
  if(!state.port)throw Error('Apri prima una corsa e seleziona il porto.');
- if(a==='port')return changeContext(true);
+ if(a==='port'){await changeContext(true);if($('trip').onchange)await $('trip').onchange();return;}
  if(['imbarcati','mancanti','details'].includes(a)){$('listState').value=a==='details'?'all':a;return view('list');}
  await view(a);
 }));
@@ -222,11 +234,11 @@ function reportMetrics(stats){
 }
 function reportHeading(date,corsa,port){
  const head=el('div',null,'report-heading');
- head.append(el('span',dateLabel(date),'report-date'),el('h3',corsa),el('p','Porto · '+port));return head;
+ head.append(el('span',dateLabel(date),'report-date'),el('h3',availableTrips.find(t=>t.date===date && t.corsa===corsa)?.label||corsa),el('p','Porto · '+port));return head;
 }
 function renderReport(){
  if(!state.snapshot)return;
- const root=$('reportContent');root.replaceChildren(reportHeading(state.trip.date,state.trip.corsa,state.port),reportMetrics(state.snapshot));
+ const root=$('reportContent');root.replaceChildren(reportHeading(state.trip.date,state.trip.label||state.trip.corsa,state.port+(state.rounds?.[state.port]?' · Controllo '+(state.round||1):'')),reportMetrics(state.snapshot));
  const breakdown=el('section',null,'report-section');breakdown.append(el('h3','Composizione passeggeri'),reportTable(state.snapshot));root.append(breakdown);
  const operators=el('section',null,'report-section');operators.append(el('h3','Imbarcati per operatore'));
  const entries=Object.entries(state.snapshot.operatori||{});
@@ -341,7 +353,7 @@ async function scan(code,manual=false){
    }
    if(!accepted)return;
    const {r,duplicate}=accepted;
-   result(duplicate?'warn':'success',duplicate?'GIÀ IMBARCATO':'IMBARCO CONFERMATO',
+   result(duplicate?'warn':'success',state.round>1?(duplicate?'GIÀ CONTROLLATO':'CONTROLLO '+state.round+' CONFERMATO'):(duplicate?'GIÀ IMBARCATO':'IMBARCO CONFERMATO'),
      r.pax+' pax · Adulti '+r.counts[0]+' / Bambini '+r.counts[1]+' / Infant '+r.counts[2]+' · '+(r.port||state.port)+' · Ticket '+r.id);
    const name=el('div',[r.nome,r.cognome].filter(Boolean).join(' '),'result-name');
    $('result').insertBefore(name,$('result').lastChild);
@@ -405,7 +417,7 @@ function renderHistory(){
  $('historyCount').textContent=rows.length+' riepiloghi'+(query?' trovati':' salvati');
  const root=$('historyContent');root.replaceChildren();
  for(const r of rows){
-  const card=el('article',null,'history-card');card.append(reportHeading(r.date,r.corsa,r.port));
+  const card=el('article',null,'history-card');card.append(reportHeading(r.date,r.corsa,r.port+(r.controls>1?' · Controllo '+r.round:'')));
   const total=el('div',null,'history-total');total.append(el('span','Imbarcati'),el('strong',(r.stats.imbarcati??0)+' pax'));card.append(total);
   card.append(el('p','Operatore · '+r.operator+' · Chiusura '+new Date(r.closedAt).toLocaleString('it-IT'),'report-muted'));
   const detail=el('details',null,'history-detail');detail.append(el('summary','Dettagli e statistiche'),reportMetrics(r.stats),reportTable(r.stats));
@@ -448,7 +460,7 @@ document.addEventListener('visibilitychange',serverFreshness);
 // Zebra/DataWedge keyboard output: suffix Enter, outside editable controls.
 let wedge='',wedgeAt=0;
 document.addEventListener('keydown',e=>{
- if(!state.port||state.view!=='scan'||$('menuDialog').open||$('panelDialog').open||/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName))return;
+ if($('operation').hidden||!state.port||state.view!=='scan'||$('menuDialog').open||$('panelDialog').open||/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName))return;
  if(e.ctrlKey||e.metaKey||e.altKey)return;
  if(Date.now()-wedgeAt>150)wedge='';wedgeAt=Date.now();
  if(e.key==='Enter'){if(wedge){e.preventDefault();scan(wedge,true);wedge='';}return;}

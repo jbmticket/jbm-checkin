@@ -56,3 +56,11 @@ header #environment[data-status="pending"],header #environment[data-status="unkn
 
 /* Three operational totals; booked total leads the report. */
 .report-metrics .metric-totale{grid-column:1/-1}
+
+/* Keep the status area opaque and leave the header below the safe inset. */
+html{background:#092d3c}
+body{background:linear-gradient(to bottom,#092d3c 0 env(safe-area-inset-top,0px),#edf3f4 env(safe-area-inset-top,0px) 100%)}
+
+.home-card,.journey-panel{overflow:auto;min-height:0}.home-top{margin:8px 0 25px}.overline{font-size:11px;letter-spacing:.13em;font-weight:750;color:#43666e}.home-top h1{font-size:28px;line-height:1.15;margin:7px 0}.module{display:flex;align-items:center;width:100%;text-align:left;gap:12px;background:white;color:#12333d;border:1px solid #c8dce0;border-radius:12px;padding:17px 12px;margin:12px 0;min-height:88px}.module strong,.module small{display:block}.module strong{font-size:18px}.module small{font-size:13px;font-weight:450;line-height:1.35;color:#476570;margin-top:3px}.module i{margin-left:auto;font-style:normal;color:#007a75;font-size:23px}.module-icon{display:grid;place-items:center;min-width:40px;height:40px;background:#d9eeeb;color:#006560;border-radius:10px;font-size:26px}.nav-link{color:#006d68;background:transparent;padding:4px 0;text-align:left;min-height:36px;border:0}.journey-panel h1{margin-top:5px}.journey-panel h2{font-size:18px;margin:22px 0 8px}.port-summary{width:100%;border-collapse:collapse;font-size:13px}.port-summary th,.port-summary td{padding:9px 3px;border-bottom:1px solid #d5e1e5;text-align:right}.port-summary th:first-child,.port-summary td:first-child{text-align:left}.traveller{padding:10px 0;border-bottom:1px solid #d5e1e5}.traveller small{display:block;margin-top:3px}.journey-total{display:flex;justify-content:space-between;align-items:center;padding:12px 14px;border-radius:9px;background:#e6f4f1;font-weight:650}.journey-total strong{font-size:26px;color:#00665f}
+
+#returnDialog{padding:18px;max-width:380px;color:var(--navy)}#returnDialog h2{margin:0 0 12px;font-size:21px}#returnDialog p{font-size:14px;line-height:1.45;margin:0 0 16px}.return-actions{display:flex;gap:8px;margin-top:12px}.return-actions button{flex:1}

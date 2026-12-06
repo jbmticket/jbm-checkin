@@ -27,7 +27,7 @@ function removeEvent(e){
   localStorage.removeItem(offline.prefix+e.id);offline.events.delete(e.id);
 }
 function sameGate(e){
-  return e.date===state.trip?.date&&e.corsa===state.trip?.corsa&&e.port===state.port;
+  return e.date===state.trip?.date&&e.corsa===state.trip?.corsa&&e.port===state.port&&(e.round||1)===(state.round||1);
 }
 function queueStatus(){
   const all=[...offline.events.values()], pending=all.filter(e=>e.phase==='pending');
@@ -86,7 +86,7 @@ function acceptLocal(code,approval){
   if(manifest.codes.get(ticketCode(r.id))!==r||manifest.codes.get(ticketCode(r.qr))!==r)throw Error('Codice ambiguo nella lista.');
   if(r.state==='annullati')throw Error('Biglietto annullato.');
   for(const e of offline.events.values()){
-    if(e.date===state.trip?.date&&e.corsa===state.trip?.corsa&&e.code===r.id&&(sameGate(e)||(state.snapshot.boardingPiers||[]).includes(e.port)&&(state.snapshot.boardingPiers||[]).includes(state.port))){
+    if(e.date===state.trip?.date&&e.corsa===state.trip?.corsa&&e.code===r.id&&(e.round||1)===(state.round||1)&&(sameGate(e)||(state.snapshot.boardingPiers||[]).includes(e.port)&&(state.snapshot.boardingPiers||[]).includes(state.port))){
       if(e.phase==='review')throw Error('Biglietto da verificare. Consulta gli esiti di sincronizzazione.');
       return {duplicate:true,r};
     }
@@ -100,12 +100,12 @@ function acceptLocal(code,approval){
     if(approval!==signature)return {confirmation:signature,r};
   }
   const e={id:crypto.randomUUID(),...context(),code:r.id,qr:r.qr,pax:r.pax,
-    counts:r.counts.slice(),at:Date.now(),operator:state.operator,phase:'pending',force:!!r.alternate};
+    counts:r.counts.slice(),at:Date.now(),operator:state.operator,phase:'pending',force:!!r.alternate,origin:r.origin===true};
   storeEvent(e);paintPending(e);queueStatus();
   return {duplicate:false,r};
 }
 async function sendPending(){
-  if(offline.sending||!offline.ready||offline.auth||!state.token||navigator.onLine===false)return;
+  if(state.readonly||offline.sending||!offline.ready||offline.auth||!state.token||navigator.onLine===false)return;
   offline.sending=true;
   const session=state.token,operator=state.operator;
   try{
@@ -114,8 +114,8 @@ async function sendPending(){
       if(!available.length)break;
       available.sort((a,b)=>a.at-b.at);
       const first=available[0];
-      const events=available.filter(e=>e.date===first.date&&e.corsa===first.corsa&&e.port===first.port).slice(0,12);
-      const res=await api('offlineBatch',{date:first.date,corsa:first.corsa,port:first.port,
+      const events=available.filter(e=>e.date===first.date&&e.corsa===first.corsa&&e.port===first.port&&(e.round||1)===(first.round||1)).slice(0,12);
+      const res=await api('offlineBatch',{date:first.date,corsa:first.corsa,port:first.port,round:first.round||1,
         events:events.map(({id,code,qr,pax,counts,at,force})=>({id,code,qr,pax,counts,at,force}))},true);
       if(!Array.isArray(res.results)||res.results.length!==events.length)throw Error('Risposta incompleta.');
       offline.epoch++;
