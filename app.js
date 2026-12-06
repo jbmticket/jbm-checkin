@@ -94,14 +94,17 @@ $('trip').onchange=async()=>{
   try{
     const d=await api('porti');
     if(revision!==state.revision)return;
-    const select=$('port'), salina=new Set(d.salina||[]);
-    if(salina.size){
+    const select=$('port'), grouped=new Set();
+    for(const group of d.portGroups||[]){
       const section=document.createElement('optgroup');
-      section.label='SALINA';
-      for(const port of salina)section.append(new Option(port,port));
+      section.label=group.name;
+      for(const port of group.ports){
+        grouped.add(port);
+        section.append(new Option(port,port));
+      }
       select.add(section);
     }
-    for(const port of d.porti)if(!salina.has(port))select.add(new Option(port,port));
+    for(const port of d.porti)if(!grouped.has(port))select.add(new Option(port,port));
   }catch(e){if(revision===state.revision)notify(e.message);}
 };
 $('start').onclick=()=>guarded(async()=>{if(!$('trip').value||!$('port').value)throw Error('Seleziona corsa e porto.');$('setup').inert=true;try{state.revision++;state.trip=JSON.parse($('trip').value);state.port=$('port').value;clearManifest();const openingEpoch=offline.epoch;const opened=await api('openBoarding',{manifest:true});if(opened.offlineProtocol!==1||!Array.isArray(opened.snapshot?.lista))throw Error('Aggiorna il deployment JBM Imbarco prima di aprire la postazione.');if(!offline.ready)throw Error(offline.error||'Memoria locale non disponibile.');state.closeId=crypto.randomUUID();result('','PRONTO ALLA LETTURA','Inquadra un biglietto.');$('tripDate').textContent=dateLabel(state.trip.date)+' · '+state.trip.nave;$('tripTitle').textContent=state.trip.label||state.trip.corsa;$('portTitle').textContent='Porto di imbarco: '+state.port;if(opened.snapshot)applySnapshot(opened.snapshot,opened.revision,openingEpoch===offline.epoch);else await refresh(true);show('setup',false);show('operation');await view('scan');}finally{$('setup').inert=false;}});

@@ -86,7 +86,7 @@ function acceptLocal(code,approval){
   if(manifest.codes.get(ticketCode(r.id))!==r||manifest.codes.get(ticketCode(r.qr))!==r)throw Error('Codice ambiguo nella lista.');
   if(r.state==='annullati')throw Error('Biglietto annullato.');
   for(const e of offline.events.values()){
-    if(e.date===state.trip?.date&&e.corsa===state.trip?.corsa&&e.code===r.id&&(sameGate(e)||r.alternate||(state.snapshot.boardingPiers||[]).includes(e.port)&&(state.snapshot.boardingPiers||[]).includes(state.port)||/^salina/i.test(state.port)&&/^salina/i.test(e.port))){
+    if(e.date===state.trip?.date&&e.corsa===state.trip?.corsa&&e.code===r.id&&(sameGate(e)||(state.snapshot.boardingPiers||[]).includes(e.port)&&(state.snapshot.boardingPiers||[]).includes(state.port))){
       if(e.phase==='review')throw Error('Biglietto da verificare. Consulta gli esiti di sincronizzazione.');
       return {duplicate:true,r};
     }
