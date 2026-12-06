@@ -54,6 +54,17 @@ function queueStatus(){
 function paintPending(e,render=true){
   const r=manifest.codes.get(ticketCode(e.code));
   if(!sameGate(e)||!r||r.id!==e.code||r.qr!==e.qr)return;
+  if(r.alternate){
+    Object.assign(r,{state:'imbarcati',port:e.port,operator:e.operator,time:new Date(e.at).toISOString()});
+    if(!state.snapshot.lista.includes(r)){
+      state.snapshot.lista.push(r);
+      state.snapshot.totale+=r.pax;state.snapshot.imbarcati+=r.pax;
+      r.counts.forEach((v,i)=>{state.snapshot.counts.totale[i]+=v;state.snapshot.counts.imbarcati[i]+=v;});
+      state.snapshot.operatori[e.operator]=(state.snapshot.operatori[e.operator]||0)+r.pax;
+    }
+    if(render)renderStats();
+    return;
+  }
   applyBoardingReceipt({esito:'VALIDO',ticket:e.code,pax:e.pax,counts:e.counts,
     port:r.port,time:new Date(e.at).toISOString(),operator:e.operator},e.code,render);
 }
@@ -75,17 +86,18 @@ function acceptLocal(code){
   if(manifest.codes.get(ticketCode(r.id))!==r||manifest.codes.get(ticketCode(r.qr))!==r)throw Error('Codice ambiguo nella lista.');
   if(r.state==='annullati')throw Error('Biglietto annullato.');
   for(const e of offline.events.values()){
-    if(sameGate(e)&&e.code===r.id){
+    if(e.date===state.trip?.date&&e.corsa===state.trip?.corsa&&e.code===r.id&&(sameGate(e)||r.alternate||/^salina/i.test(state.port)&&/^salina/i.test(e.port))){
       if(e.phase==='review')throw Error('Biglietto da verificare. Consulta gli esiti di sincronizzazione.');
       return {duplicate:true,r};
     }
   }
-  if(r.state==='imbarcati')return {duplicate:true,r};
+  if(r.state==='imbarcati'||r.alreadyBoarded)return {duplicate:true,r};
   if(r.state!=='mancanti'||!Array.isArray(r.counts)||r.counts.length!==3||
      !r.counts.every(n=>Number.isSafeInteger(n)&&n>=0)||r.pax<=0||
      r.counts.reduce((x,y)=>x+y,0)!==r.pax)throw Error('Dati passeggeri non validi.');
+  if(r.alternate&&!window.confirm('Porto d’imbarco diverso. Biglietto per '+r.port+'. Forzare il check-in a '+state.port+'?'))return null;
   const e={id:crypto.randomUUID(),...context(),code:r.id,qr:r.qr,pax:r.pax,
-    counts:r.counts.slice(),at:Date.now(),operator:state.operator,phase:'pending'};
+    counts:r.counts.slice(),at:Date.now(),operator:state.operator,phase:'pending',force:!!r.alternate};
   storeEvent(e);paintPending(e);queueStatus();
   return {duplicate:false,r};
 }
@@ -101,7 +113,7 @@ async function sendPending(){
       const first=available[0];
       const events=available.filter(e=>e.date===first.date&&e.corsa===first.corsa&&e.port===first.port).slice(0,12);
       const res=await api('offlineBatch',{date:first.date,corsa:first.corsa,port:first.port,
-        events:events.map(({id,code,qr,pax,counts,at})=>({id,code,qr,pax,counts,at}))},true);
+        events:events.map(({id,code,qr,pax,counts,at,force})=>({id,code,qr,pax,counts,at,force}))},true);
       if(!Array.isArray(res.results)||res.results.length!==events.length)throw Error('Risposta incompleta.');
       offline.epoch++;
       for(const [i,e] of events.entries()){
