@@ -60,13 +60,13 @@ function resetJourney(){
 async function fetchJourney(t){
   const token=state.token, reply=await api('situation',{date:t.date,corsa:t.corsa,port:'',round:1},true);
   if(token!==state.token)return;
-  if(!Array.isArray(reply.tickets)||!Array.isArray(reply.ports))throw Error('Aggiorna il servizio Imbarco alla versione 4.1.3.');
+  if(!Array.isArray(reply.tickets)||!Array.isArray(reply.ports))throw Error('Aggiorna il servizio Imbarco alla versione 4.1.6.');
   const key=tripKey(t),prior=journey.cache.get(key);
   if(!prior||prior.updated<=reply.updated){
     const previous=new Map((prior?.tickets||[]).map(r=>[r.id,r]));
     for(const r of reply.tickets){
       const old=previous.get(r.id);
-      if(old&&old.version>r.version)Object.assign(r,{version:old.version,returnPort:old.returnPort});
+      if(!r.oneWayDestination&&old&&old.version>r.version)Object.assign(r,{version:old.version,returnPort:old.returnPort});
     }
     journey.cache.set(key,reply);
   }
@@ -132,7 +132,7 @@ function drawJourney(){
   const tickets=data.tickets.map(original=>{
     const r={...original,boarded:original.boarded||localBoardings.get(original.id)||''};
     const edit=pending.filter(e=>e.ticket===r.id&&!e.error).at(-1);
-    return edit?{...r,returnPort:edit.returnPort,pending:true}:r;
+    return edit&&!r.oneWayDestination?{...r,returnPort:edit.returnPort,pending:true}:r;
   });
   const total=el('div',null,'journey-total');total.append(el('span','Passeggeri previsti'),el('strong',tickets.reduce((sum,r)=>sum+r.pax,0)));root.append(total);
   function table(title,heads,columns){
@@ -161,8 +161,8 @@ function drawJourney(){
       const card=el('div',null,'traveller');
       card.append(el('strong',r.name||r.id),el('small',r.id+' · '+r.pax+' pax'),
         el('small','Scalo prenotato: '+r.booked),el('small','Salito a: '+(r.boarded||'In attesa')),
-        el('small','Rientro: '+r.returnPort+(r.pending?' · Da inviare':'')));
-      if(journey.editing){
+        el('small',r.oneWayDestination?'Sola andata · Sbarco a '+r.oneWayDestination:'Rientro: '+r.returnPort+(r.pending?' · Da inviare':'')));
+      if(journey.editing&&!r.oneWayDestination){
         const outstanding=pending.find(e=>e.ticket===r.id&&e.error);
         if(outstanding?.error){
           card.append(el('small',outstanding.error));
