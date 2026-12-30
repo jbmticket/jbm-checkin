@@ -82,7 +82,7 @@ function acceptLocal(code,approval){
   const key=ticketCode(code);
   if(manifest.codes.has(key)&&!manifest.codes.get(key))throw Error('Codice ambiguo nella lista.');
   const r=manifest.codes.get(key);
-  if(!r)throw Error('Assente dalla lista locale. Ripresentare dopo il prossimo aggiornamento.');
+  if(!r)return {esito:'NON_TROVATO'};
   if(manifest.codes.get(ticketCode(r.id))!==r||manifest.codes.get(ticketCode(r.qr))!==r)throw Error('Codice ambiguo nella lista.');
   if(r.state==='annullati')throw Error('Biglietto annullato.');
   for(const e of offline.events.values()){

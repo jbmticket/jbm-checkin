@@ -67,3 +67,11 @@ body{background:linear-gradient(to bottom,#092d3c 0 env(safe-area-inset-top,0px)
 
 .passenger-names{margin-top:7px}.passenger-names summary{width:fit-content;color:var(--navy);font-weight:650;cursor:pointer;padding:7px 0}.passenger-names ul{padding-left:1.3rem;margin:5px 0}.passenger-names li{margin:4px 0;overflow-wrap:anywhere}
 .journey-filters{display:flex;gap:6px;flex-wrap:wrap;margin:12px 0 4px}.journey-filters button{flex:1;min-width:76px;padding:8px 5px}.journey-filters button span,.journey-filters button strong{display:block}.journey-filters button strong{font-size:1.3rem}.journey-filters button[aria-pressed="true"]{background:var(--navy);color:white}
+
+@keyframes scan-rejected {
+  from { transform: translateX(4px); }
+  to { transform: translateX(0); }
+}
+@media (prefers-reduced-motion: no-preference) {
+  #result.error strong { animation: scan-rejected 220ms ease-out; }
+}

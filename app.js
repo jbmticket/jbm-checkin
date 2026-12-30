@@ -1,7 +1,7 @@
 'use strict';
 const $=id=>document.getElementById(id),show=(id,yes=true)=>$(id).hidden=!yes;
 const state={token:'',operator:'',trip:null,port:'',snapshot:null,view:'scan',busy:false,camera:null,cameraOn:false,scanHold:false,undo:null,closeId:'',refreshing:false,revision:0,lastCode:'',lastAt:0,uncertain:new Set()};
-const labels={VALIDO:'IMBARCO REGISTRATO',GIA_USATO:'GIÀ IMBARCATO IN QUESTO PORTO',ANNULLATO:'BIGLIETTO ANNULLATO',ALTRA_DATA:'BIGLIETTO DI ALTRA DATA',ALTRA_CORSA:'BIGLIETTO DI ALTRA CORSA',NON_TROVATO:'BIGLIETTO NON TROVATO',PORTO_NON_PREVISTO:'PORTO NON PREVISTO O AMBIGUO',DUPLICATO_ARCHIVIO:'CODICE DUPLICATO IN ARCHIVIO',DATI_NON_VALIDI:'DATI BIGLIETTO DA VERIFICARE',NON_IMBARCATO:'CHECK-IN NON PRESENTE',CHECKIN_ANNULLATO:'CHECK-IN ANNULLATO'};
+const labels={VALIDO:'IMBARCO REGISTRATO',GIA_USATO:'GIÀ IMBARCATO IN QUESTO PORTO',ANNULLATO:'BIGLIETTO ANNULLATO',ALTRA_DATA:'BIGLIETTO DI ALTRA DATA',ALTRA_CORSA:'BIGLIETTO NON TROVATO',NON_TROVATO:'BIGLIETTO NON TROVATO',PORTO_NON_PREVISTO:'PORTO NON PREVISTO O AMBIGUO',DUPLICATO_ARCHIVIO:'CODICE DUPLICATO IN ARCHIVIO',DATI_NON_VALIDI:'DATI BIGLIETTO DA VERIFICARE',NON_IMBARCATO:'CHECK-IN NON PRESENTE',CHECKIN_ANNULLATO:'CHECK-IN ANNULLATO'};
 let noticeTimer,audio,boardingResumeAt=0;
 function notify(message){$('notice').textContent=message;show('notice');clearTimeout(noticeTimer);noticeTimer=setTimeout(()=>show('notice',false),7000);}
 function dateLabel(v){return /^\d{4}-\d{2}-\d{2}$/.test(v)?v.split('-').reverse().join('/'):v;}
@@ -396,6 +396,12 @@ async function scan(code,manual=false){
      }
    }
    if(!accepted)return;
+   if(accepted.esito==='NON_TROVATO'){
+     const time=new Date().toLocaleTimeString('it-IT',{hour:'2-digit',minute:'2-digit',second:'2-digit'});
+     result('error',labels.NON_TROVATO,'Check-in non registrato · '+time);
+     sound('ERRORE');
+     return;
+   }
    const {r,duplicate}=accepted;
    result(duplicate?'warn':'success',state.round>1?(duplicate?'GIÀ CONTROLLATO':'CONTROLLO '+state.round+' CONFERMATO'):(duplicate?'GIÀ IMBARCATO':'IMBARCO CONFERMATO'),
      r.pax+' pax · Adulti '+r.counts[0]+' / Bambini '+r.counts[1]+' / Infant '+r.counts[2]+' · '+(r.port||state.port)+' · Ticket '+r.id);
