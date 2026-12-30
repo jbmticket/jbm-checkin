@@ -221,7 +221,51 @@ async function refresh(){
 function pollOffline(){if(document.hidden||navigator.onLine===false||offline.auth)return;sendPending();if(state.token&&state.port&&manifest.context)refresh().catch(()=>{});}
 setInterval(pollOffline,15000);
 function renderStats(){$('stats').replaceChildren();for(const [k,label] of Object.entries({totale:'Prenotati',imbarcati:'Imbarcati',mancanti:'Mancanti'})){const b=el('button',null,'stat');b.append(el('strong',state.snapshot[k]),el('span',label));b.onclick=()=>guarded(async()=>{$('listState').value=k==='totale'?'all':k;await view(k==='totale'?'report':'list');});$('stats').append(b);}}
-function renderList(){if(!state.snapshot)return;const q=$('search').value.trim().toLowerCase(),filter=$('listState').value;const rows=(state.snapshot.lista||[]).filter(r=>r.state!=='annullati'&&(filter==='all'||r.state===filter)&&[r.id,r.nome,r.cognome].join(' ').toLowerCase().includes(q));$('passengers').replaceChildren();rows.forEach(r=>{const card=el('div',null,'passenger'),left=el('div');left.append(el('strong',r.nome+' '+r.cognome),el('p','Ticket '+r.id+' · '+r.pax+' pax'));left.append(el('p','Adulti '+r.counts[0]+' · Bambini '+r.counts[1]+' · Infant '+r.counts[2]),el('p',(r.port||state.port)+(r.time?' · '+new Date(r.time).toLocaleString('it-IT'):'')+(r.operator?' · '+r.operator:'')));if(r.telefono){const phone=el('a',r.telefono);phone.href='tel:'+r.telefono.replace(/[^+0-9]/g,'');left.append(phone);}card.append(left,el('span',r.state,'state'));$('passengers').append(card);});if(!rows.length)$('passengers').append(el('p','Nessun passeggero trovato.'));}
+// The reservation and boarding state are shared by every passenger on the ticket.
+function passengerDetails(ticket,holder){
+ const counts=ticket.counts;
+ if(!Array.isArray(counts)||counts.length!==3||!counts.every(n=>Number.isSafeInteger(n)&&n>=0)||ticket.pax<=1)return null;
+ const details=el('details',null,'passenger-names');
+ const summary=el('summary','Mostra nomi');
+ details.append(summary);
+ details.ontoggle=()=>{
+   summary.textContent=details.open?'Nascondi nomi':'Mostra nomi';
+   if(!details.open||details.childElementCount>1)return;
+   const bySlot=new Map((ticket.passenger_names||[]).map(r=>[r.category+'|'+r.index,[r.first_name,r.last_name].filter(Boolean).join(' ')]));
+   const list=el('ul'),types=[['adults','Adulto'],['children','Bambino'],['infants','Infant']];
+   let first=true;
+   types.forEach(([key,caption],group)=>{
+     for(let i=0;i<counts[group];i++){
+       const name=first?holder:bySlot.get(key+'|'+i);
+       list.append(el('li',(name||'Nome non inserito')+' · '+caption+(first?' · Intestatario':'')));
+       first=false;
+     }
+   });
+   details.append(list);
+ };
+ return details;
+}
+function renderList(){
+ if(!state.snapshot)return;
+ const q=$('search').value.trim().toLowerCase(),filter=$('listState').value;
+ const rows=(state.snapshot.lista||[]).filter(r=>r.state!=='annullati'&&(filter==='all'||r.state===filter)&&[r.id,r.nome,r.cognome].join(' ').toLowerCase().includes(q));
+ const list=$('passengers');
+ const opened=new Set([...list.querySelectorAll('details[open]')].map(e=>e.closest('[data-ticket]').dataset.ticket));
+ list.replaceChildren();
+ for(const r of rows){
+   const card=el('div',null,'passenger'),left=el('div');
+   const holder=[r.nome,r.cognome].filter(Boolean).join(' ');
+   card.dataset.ticket=r.id;
+   left.append(el('strong',holder),el('p','Ticket '+r.id+' · '+r.pax+' pax'));
+   left.append(el('p','Adulti '+r.counts[0]+' · Bambini '+r.counts[1]+' · Infant '+r.counts[2]),
+               el('p',(r.port||state.port)+(r.time?' · '+new Date(r.time).toLocaleString('it-IT'):'')+(r.operator?' · '+r.operator:'')));
+   if(r.telefono){const phone=el('a',r.telefono);phone.href='tel:'+r.telefono.replace(/[^+0-9]/g,'');left.append(phone);}
+   const names=passengerDetails(r,holder);
+   if(names){left.append(names);names.open=opened.has(r.id);}
+   card.append(left,el('span',r.state,'state'));list.append(card);
+ }
+ if(!rows.length)list.append(el('p','Nessun passeggero trovato.'));
+}
 $('search').oninput=renderList;$('listState').onchange=renderList;
 function reportTable(stats){const table=el('table'),head=el('tr');['Stato','Adulti','Bambini','Infant','Totale'].forEach(s=>head.append(el('th',s)));table.append(head);for(const k of ['totale','imbarcati','mancanti']){const tr=el('tr');[{totale:'Prenotati',imbarcati:'Imbarcati',mancanti:'Mancanti'}[k],...stats.counts[k],stats[k]].forEach(s=>tr.append(el('td',s)));table.append(tr);}return table;}
 function reportMetrics(stats){
@@ -362,7 +406,17 @@ async function scan(code,manual=false){
  finally{state.lastCode=key;state.lastAt=Date.now();state.scanHold=false;$('code').value='';}
 }
 $('scanForm').onsubmit=e=>{e.preventDefault();scan($('code').value,true);};
-$('lookupForm').onsubmit=e=>{e.preventDefault();guarded(async()=>{const d=await api('lookup',{code:ticketCode($('lookupCode').value)});$('lookupDetails').textContent=(d.esito==='TROVATO'?'GIÀ IMBARCATO':labels[d.esito]||d.esito)+(d.ticket?' · '+d.nome+' '+d.cognome+' · '+d.pax+' pax · '+d.port:'');});};
+$('lookupForm').onsubmit=e=>{
+ e.preventDefault();guarded(async()=>{
+   const d=await api('lookup',{code:ticketCode($('lookupCode').value)});
+   const holder=[d.nome,d.cognome].filter(Boolean).join(' '),node=$('lookupDetails');
+   node.textContent=(d.esito==='TROVATO'?'GIÀ IMBARCATO':labels[d.esito]||d.esito)+(d.ticket?' · '+holder+' · '+d.pax+' pax · '+d.port:'');
+   if(d.ticket){
+     const names=passengerDetails(d,holder);
+     if(names)node.append(names);
+   }
+ });
+};
 $('undoForm').onsubmit=e=>{e.preventDefault();guarded(async()=>{state.undo=null;show('undoConfirm',false);const code=ticketCode($('undoCode').value),d=await api('lookup',{code});$('undoDetails').textContent=d.esito==='TROVATO'?d.nome+' '+d.cognome+' · '+d.pax+' pax · Ticket '+d.ticket:labels[d.esito]||d.esito;if(d.esito==='TROVATO'){state.undo={code,...context()};show('undoConfirm');}});};
 // Keep the healthy camera stream alive while leaving the sbarco panel.
 async function resumeAfterSbarco(wasOn){

@@ -21,7 +21,7 @@ $('gateRound').onchange=()=>{state.round=Number($('gateRound').value)||1;};
 // Each return edit belongs to one installation, operator, dated trip and ticket.
 // Only queued instructions are durable. Passenger names stay in session memory.
 const journey={cache:new Map(),trips:[],selected:null,editing:false,from:'moduleHome',
-  serial:0,loading:false,sending:false,query:'',backCamera:false};
+  serial:0,loading:false,sending:false,query:'',filter:'all',backCamera:false};
 const returnPrefix='jbm:return:1:'+offline.prefix+'|';
 function returnEdits(){
   return Object.keys(localStorage).filter(k=>k.startsWith(returnPrefix))
@@ -60,7 +60,7 @@ function resetJourney(){
 async function fetchJourney(t){
   const token=state.token, reply=await api('situation',{date:t.date,corsa:t.corsa,port:'',round:1},true);
   if(token!==state.token)return;
-  if(!Array.isArray(reply.tickets)||!Array.isArray(reply.ports))throw Error('Aggiorna il servizio Imbarco alla versione 4.1.7.');
+  if(!Array.isArray(reply.tickets)||!Array.isArray(reply.ports))throw Error('Aggiorna il servizio Imbarco alla versione 4.1.8.');
   const key=tripKey(t),prior=journey.cache.get(key);
   if(!prior||prior.updated<=reply.updated){
     const previous=new Map((prior?.tickets||[]).map(r=>[r.id,r]));
@@ -110,7 +110,7 @@ function journeyDays(){
 }
 async function selectJourney(){
   const trip=journey.trips.find(t=>t.date===$('situationDay').value&&t.corsa===$('situationTrip').value);
-  journey.selected=trip;journey.query='';journey.serial++;$('situationBody').replaceChildren();
+  journey.selected=trip;journey.query='';journey.filter='all';journey.serial++;$('situationBody').replaceChildren();
   if(trip)await updateJourney();
 }
 async function updateJourney(){
@@ -126,6 +126,7 @@ function drawJourney(){
   const t=journey.selected;if(!t)return;
   const data=journey.cache.get(tripKey(t));if(!data)return;
   const root=$('situationBody'),pending=returnEdits().filter(e=>e.date===t.date&&e.corsa===t.corsa);
+  const opened=new Set([...root.querySelectorAll('details[open]')].map(e=>e.closest('[data-ticket]').dataset.ticket));
   root.replaceChildren();
   $('situationStatus').textContent='Tutti i banchi · Aggiornato '+new Date(data.updated).toLocaleString('it-IT')+(pending.length?' · Modifiche locali: '+pending.length:'');
   const localBoardings=new Map([...offline.events.values()].filter(e=>e.origin&&(e.round||1)===1&&e.phase!=='review'&&e.date===t.date&&e.corsa===t.corsa).map(e=>[e.code,e.port]));
@@ -134,7 +135,26 @@ function drawJourney(){
     const edit=pending.filter(e=>e.ticket===r.id&&!e.error).at(-1);
     return edit&&!r.oneWayDestination?{...r,returnPort:edit.returnPort,pending:true}:r;
   });
-  const total=el('div',null,'journey-total');total.append(el('span','Passeggeri previsti'),el('strong',tickets.reduce((sum,r)=>sum+r.pax,0)));root.append(total);
+  const allPax=tickets.reduce((n,r)=>n+r.pax,0),ends=new Map();
+  let oneWayPax=0;
+  for(const ticket of tickets){
+    const end=ticket.oneWayDestination;
+    if(end){oneWayPax+=ticket.pax;ends.set(end,(ends.get(end)||0)+ticket.pax);}
+  }
+  if(oneWayPax){
+    const filters=el('div',null,'journey-filters');
+    for(const [key,label,count] of [['all','Prenotati',allPax],['full','Completo',allPax-oneWayPax],['oneway','Solo andata',oneWayPax]]){
+      const button=el('button',null,'ghost');
+      button.append(el('span',label),el('strong',count));
+      button.setAttribute('aria-pressed',String(journey.filter===key));
+      button.onclick=()=>{journey.filter=key;drawJourney();$('situationPeople').scrollIntoView({block:'start'});};
+      filters.append(button);
+    }
+    root.append(filters,el('p','Sola andata per destinazione · '+[...ends].map(([end,n])=>end+' '+n).join(' · '),'report-muted'));
+  }else{
+    journey.filter='all';
+    const total=el('div',null,'journey-total');total.append(el('span','Passeggeri previsti'),el('strong',allPax));root.append(total);
+  }
   function table(title,heads,columns){
     root.append(el('h2',title));
     const grid=el('table',null,'port-summary'),head=el('tr');
@@ -152,16 +172,21 @@ function drawJourney(){
   }
   table('Imbarco per scalo',['Scalo','Prenotati','Saliti'],[r=>r.booked,r=>r.boarded]);
   table('Ritorno per scalo',['Scalo','Previsti','Già imbarcati'],[r=>r.returnPort,r=>r.boarded?r.returnPort:'']);
-  root.append(el('h2','Lista passeggeri'));
+  const listTitle=el('h2',{all:'Lista passeggeri',full:'Lista passeggeri · Completo',oneway:'Lista passeggeri · Solo andata'}[journey.filter]);
+  listTitle.id='situationPeople';root.append(listTitle);
   const search=el('input');search.type='search';search.placeholder='Cerca intestatario o biglietto';search.setAttribute('aria-label',search.placeholder);
   search.value=journey.query;const list=el('div');root.append(search,list);
   function renderPeople(){
     list.replaceChildren();const q=journey.query.toLocaleLowerCase('it-IT');
     for(const r of tickets.filter(r=>(r.name+' '+r.id).toLocaleLowerCase('it-IT').includes(q))){
+      if(journey.filter==='oneway'&&!r.oneWayDestination||journey.filter==='full'&&r.oneWayDestination)continue;
       const card=el('div',null,'traveller');
       card.append(el('strong',r.name||r.id),el('small',r.id+' · '+r.pax+' pax'),
         el('small','Scalo prenotato: '+r.booked),el('small','Salito a: '+(r.boarded||'In attesa')),
         el('small',r.oneWayDestination?'Sola andata · Sbarco a '+r.oneWayDestination:'Rientro: '+r.returnPort+(r.pending?' · Da inviare':'')));
+      card.dataset.ticket=r.id;
+      const names=passengerDetails(r,r.name);
+      if(names){card.append(names);names.open=opened.has(r.id);}
       if(journey.editing&&!r.oneWayDestination){
         const outstanding=pending.find(e=>e.ticket===r.id&&e.error);
         if(outstanding?.error){
