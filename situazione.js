@@ -60,7 +60,7 @@ function resetJourney(){
 async function fetchJourney(t){
   const token=state.token, reply=await api('situation',{date:t.date,corsa:t.corsa,port:'',round:1},true);
   if(token!==state.token)return;
-  if(!Array.isArray(reply.tickets)||!Array.isArray(reply.ports))throw Error('Aggiorna il servizio Imbarco alla versione 4.1.8.');
+  if(!Array.isArray(reply.tickets)||!Array.isArray(reply.ports))throw Error('Aggiorna il servizio Imbarco con il Code.gs del pacchetto in uso.');
   const key=tripKey(t),prior=journey.cache.get(key);
   if(!prior||prior.updated<=reply.updated){
     const previous=new Map((prior?.tickets||[]).map(r=>[r.id,r]));
