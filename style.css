@@ -75,3 +75,9 @@ body{background:linear-gradient(to bottom,#092d3c 0 env(safe-area-inset-top,0px)
 @media (prefers-reduced-motion: no-preference) {
   #result.error strong { animation: scan-rejected 220ms ease-out; }
 }
+
+.closed-sailing{padding:9px 12px;border:1px solid #af3446;border-radius:10px;background:#fff;color:#123440;flex:none}
+.closed-sailing>strong{display:block;color:#9e2136}.closed-sailing>span,.closed-sailing small,.closed-sailing details{font-size:.84rem}
+.closed-sailing p{margin:5px 0}.closed-sailing p>b{font-size:1.55rem}.closed-sailing small{color:#4b6068}.closed-sailing summary{cursor:pointer}
+#operation:has(#closedSailing:not([hidden])){overflow:auto}#operation:has(#closedSailing:not([hidden])) .scan{min-height:260px}
+#exitQuantities{border:1px solid var(--line);border-radius:8px;margin:12px 0;padding:10px}.exit-counts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px}.exit-counts input{width:100%;box-sizing:border-box}

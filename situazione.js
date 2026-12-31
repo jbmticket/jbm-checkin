@@ -2,7 +2,7 @@
 $('goGate').onclick=()=>guarded(async()=>{show('moduleHome',false);show('setup');await loadTrips();});
 $('backGate').onclick=()=>{show('setup',false);show('moduleHome');};
 $('port').onchange=()=>{
-  const rounds=state.rounds?.[$('port').value]||[], select=$('gateRound');
+  const rounds=state.trip?.cancelled?[]:(state.rounds?.[$('port').value]||[]), select=$('gateRound');
   select.replaceChildren();
   show('roundField',rounds.length>1);
   state.round=1;$('start').disabled=false;
@@ -126,9 +126,25 @@ function drawJourney(){
   const t=journey.selected;if(!t)return;
   const data=journey.cache.get(tripKey(t));if(!data)return;
   const root=$('situationBody'),pending=returnEdits().filter(e=>e.date===t.date&&e.corsa===t.corsa);
-  const opened=new Set([...root.querySelectorAll('details[open]')].map(e=>e.closest('[data-ticket]').dataset.ticket));
+  const opened=new Set([...root.querySelectorAll('[data-ticket] details[open]')].map(e=>e.closest('[data-ticket]').dataset.ticket));
   root.replaceChildren();
   $('situationStatus').textContent='Tutti i banchi · Aggiornato '+new Date(data.updated).toLocaleString('it-IT')+(pending.length?' · Modifiche locali: '+pending.length:'');
+  if(t.cancelled || data.departureCancelled){
+    root.append(el('h2','Corsa annullata'));
+    if(data.occupancy){
+      const o=data.occupancy,summary=el('div',null,'journey-total');
+      summary.append(el('span','Persone a bordo'),el('strong',o.aboard));
+      const history=el('details',null,'history-detail');
+      history.append(el('summary','Dettaglio imbarchi'),el('p','Già imbarcati '+o.ever+' · Mai imbarcati '+o.never));
+      root.append(summary,el('p',o.affected+' passeggeri interessati'),history);
+    }
+    if(Array.isArray(data.physicalPassengers)){
+      root.append(el('h2','Persone da sbarcare'));
+      for(const row of data.physicalPassengers.filter(r=>r.aboardPax>0))
+        root.append(el('p',[row.nome,row.cognome].filter(Boolean).join(' ')+' · '+row.id+' · '+row.aboardPax+' a bordo'));
+    }
+    return;
+  }
   const localBoardings=new Map([...offline.events.values()].filter(e=>e.origin&&(e.round||1)===1&&e.phase!=='review'&&e.date===t.date&&e.corsa===t.corsa).map(e=>[e.code,e.port]));
   const tickets=data.tickets.map(original=>{
     const r={...original,boarded:original.boarded||localBoardings.get(original.id)||''};

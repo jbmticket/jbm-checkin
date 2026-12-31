@@ -1,7 +1,7 @@
 'use strict';
 const $=id=>document.getElementById(id),show=(id,yes=true)=>$(id).hidden=!yes;
 const state={token:'',operator:'',trip:null,port:'',snapshot:null,view:'scan',busy:false,camera:null,cameraOn:false,scanHold:false,undo:null,closeId:'',refreshing:false,revision:0,lastCode:'',lastAt:0,uncertain:new Set()};
-const labels={VALIDO:'IMBARCO REGISTRATO',GIA_USATO:'GIÀ IMBARCATO IN QUESTO PORTO',ANNULLATO:'BIGLIETTO ANNULLATO',ALTRA_DATA:'BIGLIETTO DI ALTRA DATA',ALTRA_CORSA:'BIGLIETTO NON TROVATO',NON_TROVATO:'BIGLIETTO NON TROVATO',PORTO_NON_PREVISTO:'PORTO NON PREVISTO O AMBIGUO',DUPLICATO_ARCHIVIO:'CODICE DUPLICATO IN ARCHIVIO',DATI_NON_VALIDI:'DATI BIGLIETTO DA VERIFICARE',NON_IMBARCATO:'CHECK-IN NON PRESENTE',CHECKIN_ANNULLATO:'CHECK-IN ANNULLATO'};
+const labels={CORSA_ANNULLATA:'BIGLIETTO NON VALIDO – CORSA ANNULLATA',CONFLITTO:'DATI MODIFICATI · VERIFICA CON IL BANCO',VALIDO:'IMBARCO REGISTRATO',GIA_USATO:'GIÀ IMBARCATO IN QUESTO PORTO',ANNULLATO:'BIGLIETTO ANNULLATO',ALTRA_DATA:'BIGLIETTO DI ALTRA DATA',ALTRA_CORSA:'BIGLIETTO NON TROVATO',NON_TROVATO:'BIGLIETTO NON TROVATO',PORTO_NON_PREVISTO:'PORTO NON PREVISTO O AMBIGUO',DUPLICATO_ARCHIVIO:'CODICE DUPLICATO IN ARCHIVIO',DATI_NON_VALIDI:'DATI BIGLIETTO DA VERIFICARE',NON_IMBARCATO:'CHECK-IN NON PRESENTE',CHECKIN_ANNULLATO:'CHECK-IN ANNULLATO'};
 let noticeTimer,audio,boardingResumeAt=0;
 function notify(message){$('notice').textContent=message;show('notice');clearTimeout(noticeTimer);noticeTimer=setTimeout(()=>show('notice',false),7000);}
 function dateLabel(v){return /^\d{4}-\d{2}-\d{2}$/.test(v)?v.split('-').reverse().join('/'):v;}
@@ -55,7 +55,7 @@ function readSound(){
 function dismiss(){for(const id of ['menuDialog','panelDialog'])if($(id).open)$(id).close();state.view='scan';$('menuButton').setAttribute('aria-expanded','false');}
 function result(kind,title,details=''){show('result');$('result').className=kind;$('result').replaceChildren(el('strong',title),el('span',details));}
 function el(tag,text,className){const e=document.createElement(tag);if(text!=null)e.textContent=text;if(className)e.className=className;return e;}
-async function reset(){if(typeof resetJourney==='function')resetJourney();clearManifest();state.uncertain.clear();dismiss();state.revision++;await stopCamera();show('menuButton',false);Object.assign(state,{token:'',operator:'',trip:null,port:'',snapshot:null,undo:null,closeId:''});show('workspace',false);show('login');show('operation',false);show('setup');show('history',false);$('password').value='';$('passengers').replaceChildren();$('historyContent').replaceChildren();show('result',false);}
+async function reset(){if(typeof resetJourney==='function')resetJourney();clearManifest();state.scannedExit=null;state.uncertain.clear();dismiss();state.revision++;await stopCamera();show('menuButton',false);Object.assign(state,{token:'',operator:'',trip:null,port:'',snapshot:null,undo:null,closeId:''});show('workspace',false);show('login');show('operation',false);show('setup');show('history',false);$('password').value='';$('passengers').replaceChildren();$('historyContent').replaceChildren();show('result',false);}
 $('loginForm').onsubmit=e=>{e.preventDefault();guarded(async()=>{const d=await api('login',{operator:$('operator').value.trim(),password:$('password').value});state.token=d.token;state.operator=d.operator;state.readonly=!!d.readonly;offline.auth=false;offline.error='';queueStatus();if(!state.readonly)sendPending();$('password').value='';$('welcome').textContent=state.operator;show('login',false);show('workspace');show('menuButton');show('setup',false);show('situationPanel',false);show('moduleHome');show('goGate',!state.readonly);if(typeof afterJourneyLogin==='function')afterJourneyLogin();});};
 let availableTrips=[];
 function showDayTrips(){
@@ -74,6 +74,7 @@ function showDayTrips(){
     if(trip.label && trips.some(other=>other!==trip && other.label===trip.label)){
       label += ' · '+[trip.time,trip.nave].filter(Boolean).join(' · ');
     }
+    if(trip.cancelled)label+=' · Annullata';
     $('trip').add(new Option(label,JSON.stringify(trip)));
   }
 }
@@ -103,6 +104,10 @@ $('trip').onchange=async()=>{
     const d=await api('porti');
     if(revision!==state.revision)return;
     state.rounds=d.rounds||{};
+    if(d.cancelled){
+      state.trip.cancelled=true;
+      $('trip').selectedOptions[0].value=JSON.stringify(state.trip);
+    }
     const select=$('port'), grouped=new Set();
     for(const group of d.portGroups||[]){
       const section=document.createElement('optgroup');
@@ -116,9 +121,9 @@ $('trip').onchange=async()=>{
     for(const port of d.porti)if(!grouped.has(port))select.add(new Option(port,port));
   }catch(e){if(revision===state.revision)notify(e.message);}
 };
-$('start').onclick=()=>guarded(async()=>{if(!$('trip').value||!$('port').value)throw Error('Seleziona corsa e porto.');$('setup').inert=true;try{state.revision++;state.trip=JSON.parse($('trip').value);state.port=$('port').value;clearManifest();const openingEpoch=offline.epoch;const opened=await api('openBoarding',{manifest:true});if(opened.offlineProtocol!==1||!Array.isArray(opened.snapshot?.lista))throw Error('Aggiorna il deployment JBM Imbarco prima di aprire la postazione.');if(!offline.ready)throw Error(offline.error||'Memoria locale non disponibile.');state.closeId=crypto.randomUUID();result('','PRONTO ALLA LETTURA','Inquadra un biglietto.');$('tripDate').textContent=dateLabel(state.trip.date)+' · '+state.trip.nave;$('tripTitle').textContent=state.trip.label||state.trip.corsa;$('portTitle').textContent='Porto di imbarco: '+state.port+(state.rounds?.[state.port]?' · Controllo '+(state.round||1)+' di '+state.rounds[state.port].length:'');if(opened.snapshot)applySnapshot(opened.snapshot,opened.revision,openingEpoch===offline.epoch);else await refresh(true);show('setup',false);show('operation');if(typeof warmJourney==='function')warmJourney(state.trip);await view('scan');}finally{$('setup').inert=false;}});
+$('start').onclick=()=>guarded(async()=>{if(!$('trip').value||!$('port').value)throw Error('Seleziona corsa e porto.');$('setup').inert=true;try{state.revision++;state.trip=JSON.parse($('trip').value);state.port=$('port').value;clearManifest();const openingEpoch=offline.epoch;const opened=await api('openBoarding',{manifest:true});if(opened.offlineProtocol!==1||!Array.isArray(opened.snapshot?.lista)||typeof opened.snapshot.departureCancelled!=='boolean'||!opened.snapshot.occupancy||!Array.isArray(opened.snapshot.physicalPassengers))throw Error('Aggiorna il deployment JBM Imbarco prima di aprire la postazione.');if(!offline.ready)throw Error(offline.error||'Memoria locale non disponibile.');state.closeId=crypto.randomUUID();result('','PRONTO ALLA LETTURA','Inquadra un biglietto.');$('tripDate').textContent=dateLabel(state.trip.date)+' · '+state.trip.nave;$('tripTitle').textContent=state.trip.label||state.trip.corsa;$('portTitle').textContent='Porto di imbarco: '+state.port+(state.rounds?.[state.port]?' · Controllo '+(state.round||1)+' di '+state.rounds[state.port].length:'');if(opened.snapshot)applySnapshot(opened.snapshot,opened.revision,openingEpoch===offline.epoch);else await refresh(true);show('setup',false);show('operation');if(typeof warmJourney==='function')warmJourney(state.trip);await view('scan');}finally{$('setup').inert=false;}});
 $('logout').onclick=()=>guarded(async()=>{try{await api('logout');}finally{await reset();}});
-async function changeContext(onlyPort=false){clearManifest();dismiss();state.revision++;await stopCamera();state.snapshot=null;show('operation',false);show('setup');if(onlyPort){state.port='';$('port').focus();}else{state.trip=null;state.port='';await loadTrips();}}
+async function changeContext(onlyPort=false){clearManifest();state.scannedExit=null;dismiss();state.revision++;await stopCamera();state.snapshot=null;show('operation',false);show('setup');if(onlyPort){state.port='';$('port').focus();}else{state.trip=null;state.port='';await loadTrips();}}
 async function view(name){
   dismiss();state.view=name;if(name==='scan')return;
   const titles={manual:'Inserimento manuale',list:'Passeggeri',report:'Riepilogo e statistiche',history:'Storico ultime 50 corse',undo:'Sbarco',lookup:'Ricerca biglietto',settings:'Impostazioni'};
@@ -128,7 +133,14 @@ async function view(name){
   if(name==='report'){renderReport();refresh().catch(()=>{});}
   if(name==='manual')$('code').focus();
   if(name==='settings')$('operatorInfo').textContent='Operatore: '+state.operator;
-  if(name==='undo'){state.undo=null;show('undoConfirm',false);$('undoDetails').replaceChildren();}
+  if(name==='undo'){
+    state.undo=null;$('movementType').value='exit';$('undoCode').value='';
+    show('undoConfirm',false);show('exitQuantities',false);$('undoDetails').replaceChildren();
+    renderExitOptions();
+    if(state.scannedExit?.context===JSON.stringify(context())&&exitPassenger(state.scannedExit.code)?.aboardPax){
+      $('exitTicket').value=state.scannedExit.code;selectExit(state.scannedExit.code);
+    }
+  }
 }
 $('menuButton').onclick=()=>{$('menuDialog').showModal();$('menuButton').setAttribute('aria-expanded','true');};
 document.querySelectorAll('[data-dismiss]').forEach(b=>b.onclick=dismiss);
@@ -151,16 +163,18 @@ $('sbarcoButton').onclick=()=>guarded(()=>view('undo'));
 $('operatorChange').onclick=()=>{if(confirm('Terminare la sessione per cambiare operatore?'))$('logout').click();};
 $('resumeCamera').onclick=()=>guarded(async()=>{if(!state.port)throw Error('Apri prima una corsa.');dismiss();if(!state.cameraOn)await startCamera();});
 let refreshTask=null,lastPollAt=Date.now();
-const manifest={context:'',version:'',codes:new Map()};
+const manifest={context:'',version:'',codes:new Map(),cancelled:new Set()};
 function clearManifest(){
-  manifest.context='';manifest.version='';manifest.codes.clear();
+  manifest.context='';manifest.version='';manifest.codes.clear();manifest.cancelled.clear();$('boardingDetail').open=false;
 }
 function ticketCode(value){const text=String(value||'').trim();
   if(/^tkt-[a-z]+-\d{6,}$/i.test(text))return text.toUpperCase();
   return text.replace(/^tkt\s*([0-9]{6})$/i,'TKT$1');}
 function applySnapshot(snapshot,version='',fresh=false){
   if(Array.isArray(snapshot.lista)){
-    clearManifest();manifest.context=JSON.stringify(context());manifest.version=version;
+    const showHistory=manifest.context===JSON.stringify(context())&&$('boardingDetail').open;
+    clearManifest();$('boardingDetail').open=showHistory;manifest.context=JSON.stringify(context());manifest.version=version;
+    for(const code of snapshot.cancelledCodes||[])manifest.cancelled.add(ticketCode(code));
     for(const entry of [...snapshot.lista,...(snapshot.alternatives||[])]){
       for(const value of new Set([entry.id,entry.qr].filter(Boolean).map(ticketCode))){
         // Ambiguous aliases always go through the authoritative lookup without a hint.
@@ -173,9 +187,12 @@ function applySnapshot(snapshot,version='',fresh=false){
     if(manifest.context===JSON.stringify(context()) && state.snapshot?.lista)
       snapshot.lista=state.snapshot.lista;
   }
+  const justCancelled=snapshot.departureCancelled&&!state.snapshot?.departureCancelled;
   state.snapshot=snapshot;
+  if(justCancelled)result('warn','CORSA ANNULLATA','Nuovi imbarchi bloccati. Gli sbarchi sono disponibili.');
   mergeOffline(fresh);
   renderStats();
+  if(state.view==='undo')renderExitOptions();
   if(state.view==='list')renderList();
   if(state.view==='report')renderReport();
   $('freshness').textContent='Aggiornato '+new Date().toLocaleTimeString('it-IT')+(snapshot.invalidi?' · '+snapshot.invalidi+' dati da verificare':'');
@@ -204,13 +221,17 @@ async function refresh(){
   try{
     entry.promise=(async()=>{
       const epoch=offline.epoch;
-      const confirmed=[...offline.events.values()].some(e=>sameGate(e)&&e.phase==='ack');
+      const confirmed=[...offline.events.values()].some(e=>(physicalMovement(e)?sameVoyage(e):sameGate(e))&&e.phase==='ack');
       const since=selected===manifest.context&&!confirmed?manifest.version:'';
       const d=await api('snapshot',{manifest:true,since},true);
       if(epoch!==offline.epoch||selected!==JSON.stringify(context())||revision!==state.revision||!state.token||refreshTask!==entry)return;
       if(d.unchanged && since && d.revision===since){
         $('freshness').textContent='Verificato '+new Date().toLocaleTimeString('it-IT');
-      }else if(d.snapshot)applySnapshot(d.snapshot,d.revision,true);
+      }else if(d.snapshot){
+        if(state.snapshot?.occupancy && (typeof d.snapshot.departureCancelled!=='boolean'||!d.snapshot.occupancy||!Array.isArray(d.snapshot.physicalPassengers)))
+          throw Error('Versione del servizio imbarco incompatibile.');
+        applySnapshot(d.snapshot,d.revision,true);
+      }
       else throw Error('Lista incompleta.');
       return true;
     })();
@@ -220,7 +241,25 @@ async function refresh(){
 }
 function pollOffline(){if(document.hidden||navigator.onLine===false||offline.auth)return;sendPending();if(state.token&&state.port&&manifest.context)refresh().catch(()=>{});}
 setInterval(pollOffline,15000);
-function renderStats(){$('stats').replaceChildren();for(const [k,label] of Object.entries({totale:'Prenotati',imbarcati:'Imbarcati',mancanti:'Mancanti'})){const b=el('button',null,'stat');b.append(el('strong',state.snapshot[k]),el('span',label));b.onclick=()=>guarded(async()=>{$('listState').value=k==='totale'?'all':k;await view(k==='totale'?'report':'list');});$('stats').append(b);}}
+function renderStats(){
+ const closed=state.snapshot?.departureCancelled===true;
+ show('closedSailing',closed);show('stats',!closed);$('listState').disabled=closed;
+ $('close').textContent=closed?'CHIUDI POSTAZIONE':'TERMINA IMBARCO';
+ $('manualButton').disabled=closed;
+ $('manualButton').textContent=closed?'Imbarco bloccato':'Inserimento manuale';
+ const submit=$('scanForm').querySelector('button');if(submit)submit.disabled=closed;
+ for(const button of document.querySelectorAll('[data-action="manual"]'))button.disabled=closed;
+ if(closed){
+   const counts=state.snapshot.occupancy,estimate=exitEstimate();
+   $('portTitle').textContent='Scalo · '+state.port;
+   $('aboardNow').textContent=estimate?.aboard??'—';
+   $('affectedPax').textContent=counts?(' · '+counts.affected+' interessati'):'';
+   $('boardingHistory').textContent=counts?('Già imbarcati '+counts.ever+' · Mai imbarcati '+counts.never):'Dato non disponibile';
+   $('occupancyPending').textContent=estimate?.provisional?'Con sbarchi locali in attesa di aggiornamento.':'';
+ }
+ $('stats').replaceChildren();
+ if(closed)return;
+for(const [k,label] of Object.entries({totale:'Prenotati',imbarcati:'Imbarcati',mancanti:'Mancanti'})){const b=el('button',null,'stat');b.append(el('strong',state.snapshot[k]),el('span',label));b.onclick=()=>guarded(async()=>{$('listState').value=k==='totale'?'all':k;await view(k==='totale'?'report':'list');});$('stats').append(b);}}
 // The reservation and boarding state are shared by every passenger on the ticket.
 function passengerDetails(ticket,holder){
  const counts=ticket.counts;
@@ -248,6 +287,17 @@ function passengerDetails(ticket,holder){
 function renderList(){
  if(!state.snapshot)return;
  const q=$('search').value.trim().toLowerCase(),filter=$('listState').value;
+ if(state.snapshot.departureCancelled){
+   const list=$('passengers');list.replaceChildren();
+   const people=(state.snapshot.physicalPassengers||[]).filter(r=>r.aboardPax>0&&[r.id,r.nome,r.cognome].join(' ').toLowerCase().includes(q));
+   for(const r of people){
+     const card=el('div',null,'passenger');
+     card.append(el('strong',[r.nome,r.cognome].filter(Boolean).join(' ')),el('p',r.id+' · '+r.aboardPax+' a bordo'));
+     list.append(card);
+   }
+   if(!people.length)list.append(el('p','Nessuna persona a bordo per questa ricerca.'));
+   return;
+ }
  const rows=(state.snapshot.lista||[]).filter(r=>r.state!=='annullati'&&(filter==='all'||r.state===filter)&&[r.id,r.nome,r.cognome].join(' ').toLowerCase().includes(q));
  const list=$('passengers');
  const opened=new Set([...list.querySelectorAll('details[open]')].map(e=>e.closest('[data-ticket]').dataset.ticket));
@@ -282,7 +332,16 @@ function reportHeading(date,corsa,port){
 }
 function renderReport(){
  if(!state.snapshot)return;
- const root=$('reportContent');root.replaceChildren(reportHeading(state.trip.date,state.trip.label||state.trip.corsa,state.port+(state.rounds?.[state.port]?' · Controllo '+(state.round||1):'')),reportMetrics(state.snapshot));
+ const root=$('reportContent');
+ if(state.snapshot.departureCancelled){
+   const counts=state.snapshot.occupancy;
+   root.replaceChildren(reportHeading(state.trip.date,state.trip.label||state.trip.corsa,state.port),
+     el('h3','Corsa annullata'),el('p',counts.affected+' passeggeri interessati · '+exitEstimate().aboard+' ancora a bordo.'));
+   const detail=el('details',null,'history-detail');
+   detail.append(el('summary','Dettaglio imbarchi'),el('p','Già imbarcati '+counts.ever+' · Mai imbarcati '+counts.never));
+   root.append(detail);return;
+ }
+ root.replaceChildren(reportHeading(state.trip.date,state.trip.label||state.trip.corsa,state.port+(state.rounds?.[state.port]?' · Controllo '+(state.round||1):'')),reportMetrics(state.snapshot));
  const breakdown=el('section',null,'report-section');breakdown.append(el('h3','Composizione passeggeri'),reportTable(state.snapshot));root.append(breakdown);
  const operators=el('section',null,'report-section');operators.append(el('h3','Imbarcati per operatore'));
  const entries=Object.entries(state.snapshot.operatori||{});
@@ -375,7 +434,7 @@ async function scan(code,manual=false){
  if(!manual&&state.lastCode===key&&Date.now()-state.lastAt<2500)return;
  state.scanHold=true;
  try{
-   unlockAudio();dismiss();
+   unlockAudio();dismiss();state.scannedExit=null;
    let accepted=acceptLocal(code);
    if(accepted.confirmation){
      const wasOn=state.cameraOn, signature=accepted.confirmation, gate=JSON.stringify(context()), session=state.token;
@@ -396,9 +455,12 @@ async function scan(code,manual=false){
      }
    }
    if(!accepted)return;
-   if(accepted.esito==='NON_TROVATO'){
+   if(accepted.esito && labels[accepted.esito]){
      const time=new Date().toLocaleTimeString('it-IT',{hour:'2-digit',minute:'2-digit',second:'2-digit'});
-     result('error',labels.NON_TROVATO,'Check-in non registrato · '+time);
+     const person=accepted.esito==='CORSA_ANNULLATA'?exitPassenger(code):null;
+     const detail=person?[person.nome,person.cognome].filter(Boolean).join(' ')+' · '+person.id+' · '+person.aboardPax+' a bordo':'Check-in non registrato · '+time;
+     result('error',labels[accepted.esito],detail);
+     if(person?.aboardPax)state.scannedExit={context:JSON.stringify(context()),code:person.id};
      sound('ERRORE');
      return;
    }
@@ -423,7 +485,62 @@ $('lookupForm').onsubmit=e=>{
    }
  });
 };
-$('undoForm').onsubmit=e=>{e.preventDefault();guarded(async()=>{state.undo=null;show('undoConfirm',false);const code=ticketCode($('undoCode').value),d=await api('lookup',{code});$('undoDetails').textContent=d.esito==='TROVATO'?d.nome+' '+d.cognome+' · '+d.pax+' pax · Ticket '+d.ticket:labels[d.esito]||d.esito;if(d.esito==='TROVATO'){state.undo={code,...context()};show('undoConfirm');}});};
+const exitInputs=['exitAdults','exitChildren','exitInfants'];
+function renderExitOptions(){
+ const select=$('exitTicket'),selected=select.value||'';
+ const closed=state.snapshot?.departureCancelled===true;
+ if(closed)$('movementType').value='exit';
+ show('movementField',!closed);
+ const reboard=$('movementType').value==='reboard';
+ $('exitPort').textContent='Scalo · '+state.port;
+ $('exitLegend').textContent=reboard?'Persone che tornano a bordo':'Persone che scendono';
+ $('undoConfirm').textContent=reboard?'Registra rientro a bordo':'Registra sbarco';
+ select.replaceChildren(new Option('Seleziona un biglietto',''));
+ for(const person of state.snapshot?.physicalPassengers||[]){
+   const number=reboard?person.pax-person.aboardPax:person.aboardPax;
+   if(number<1)continue;
+   select.add(new Option([person.nome,person.cognome].filter(Boolean).join(' ')+' · '+person.id+' · '+number+(reboard?' sbarcati':' a bordo'),person.id));
+ }
+ select.value=selected;
+ if(state.undo){
+   const current=exitPassenger(state.undo.code);
+   if(!current||current.physicalRevision!==state.undo.physicalRevision||(closed&&state.undo.kind==='reboard')){
+     state.undo=null;show('undoConfirm',false);show('exitQuantities',false);
+     $('undoDetails').textContent='Presenza aggiornata. Seleziona di nuovo il biglietto.';
+   }
+ }
+}
+function selectExit(code){
+ state.undo=null;show('undoConfirm',false);show('exitQuantities',false);
+ const r=exitPassenger(code);
+ const kind=$('movementType').value==='reboard'?'reboard':'exit';
+ if(kind==='reboard'&&state.snapshot?.departureCancelled){$('undoDetails').textContent=labels.CORSA_ANNULLATA;return;}
+ if(!r||(kind==='exit'?r.aboardPax:r.pax-r.aboardPax)<1){$('undoDetails').textContent=kind==='exit'?'Nessuna presenza a bordo per questo biglietto.':'Nessuno sbarco da cui rientrare.';return;}
+ if(ticketHasUnsettledMovement(r.id)){$('undoDetails').textContent='Attendi la sincronizzazione o verifica il movimento precedente.';return;}
+ const max=availableMovementCounts(r,kind);
+ if(typeof r.physicalRevision!=='string'||!r.physicalRevision||!max){
+   $('undoDetails').textContent='Composizione a bordo da verificare con il responsabile.';return;
+ }
+ state.undo={...context(),kind,code:r.id,physicalRevision:r.physicalRevision};
+ $('undoDetails').textContent=[r.nome,r.cognome].filter(Boolean).join(' ')+' · '+r.id+' · '+r.aboardPax+' a bordo.';
+ exitInputs.forEach((id,i)=>{$(id).max=max[i];$(id).value=max[i];});
+ show('exitQuantities');show('undoConfirm');validateExitInput();
+}
+function readExitCounts(){
+ return exitInputs.map(id=>{const value=String($(id).value).trim();return /^\d+$/.test(value)?Number(value):NaN;});
+}
+function validateExitInput(){
+ const counts=readExitCounts();
+ $('undoConfirm').disabled=!state.undo||!counts.every((n,i)=>Number.isSafeInteger(n)&&n>=0&&n<=Number($(exitInputs[i]).max))||
+   !counts.some(n=>n>0);
+}
+exitInputs.forEach(id=>$(id).oninput=validateExitInput);
+$('movementType').onchange=()=>{
+ state.undo=null;$('undoCode').value='';$('undoDetails').replaceChildren();$('exitTicket').value='';
+ show('undoConfirm',false);show('exitQuantities',false);renderExitOptions();
+};
+$('exitTicket').onchange=()=>{$('undoCode').value='';selectExit($('exitTicket').value);};
+$('undoForm').onsubmit=e=>{e.preventDefault();selectExit($('undoCode').value.trim()||$('exitTicket').value);};
 // Keep the healthy camera stream alive while leaving the sbarco panel.
 async function resumeAfterSbarco(wasOn){
  if(!wasOn||document.hidden||!state.token||!state.port)return;
@@ -436,40 +553,34 @@ async function resumeAfterSbarco(wasOn){
  }
 }
 $('undoConfirm').onclick=()=>guarded(async()=>{
- if(unsettledGate())throw Error('Completa gli invii e verifica gli esiti di questo porto prima dello sbarco.');
- if(!state.undo||!confirm('Confermare lo sbarco nel porto '+state.port+'?'))return;
- const request={...state.undo},selected=JSON.stringify(context()),wasOn=state.cameraOn;
- state.revision++;
- show('undoConfirm',false);
- $('undoDetails').textContent='Sbarco in corso… Attendi la conferma del server.';
- let d;
- try{d=await api('undo',request);state.revision++;}
- catch(e){
-  state.undo=null;
-  $('undoDetails').textContent='ESITO SBARCO DA VERIFICARE. '+e.message+' Cerca nuovamente il biglietto prima di riprovare.';
-  result('warn','ESITO SBARCO DA VERIFICARE','Risposta non ricevuta: verifica il biglietto prima di riprovare.');
-  throw e;
- }
- state.undo=null;
- if(selected!==JSON.stringify(context())||!state.token)return;
- if(d.esito!=='CHECKIN_ANNULLATO'){
-  $('undoDetails').textContent=labels[d.esito]||d.esito;
-  result('error','SBARCO NON CONFERMATO',labels[d.esito]||d.esito);
-  sound('ERRORE');return;
- }
- // Leave three seconds to remove the ticket before boarding decoding resumes.
+ if(!state.undo)return;
+ const counts=readExitCounts();
+ const qty=counts.reduce((sum,n)=>sum+n,0);
+ if(!Number.isSafeInteger(qty)||qty<1)throw Error('Indica quante persone scendono.');
+ const target=state.undo,action=target.kind==='reboard'?'RIENTRO':'SBARCO';
+ if(!confirm('Registrare '+(action==='RIENTRO'?'il rientro':'lo sbarco')+' di '+qty+' persone a '+state.port+' per '+target.code+'?'))return;
+ const event=queueExit(target,counts),wasOn=state.cameraOn;
+ state.undo=null;state.scannedExit=null;show('undoConfirm',false);show('exitQuantities',false);
  boardingResumeAt=Date.now()+3000;
- state.lastCode=selected+'|'+request.code;state.lastAt=boardingResumeAt;
- state.uncertain.delete(state.lastCode);
- $('undoCode').value='';$('undoDetails').replaceChildren();
- dismiss();
- result('success','SBARCO CONFERMATO',(d.nome||'')+' '+(d.cognome||'')+' · '+d.pax+' pax · '+(d.port||request.port)+' · Rimuovi il QR dalla fotocamera.');
+ state.lastCode=JSON.stringify(context())+'|'+target.code;state.lastAt=boardingResumeAt;
+ $('undoCode').value='';$('undoDetails').replaceChildren();dismiss();
+ const detail=qty+' persone · '+event.port+' · '+event.code;
+ result('warn',action+' SALVATO SUL TELEFONO',detail+' · Da sincronizzare.');
  sound('VALIDO');
- for(const e of offline.events.values())if(sameGate(e)&&e.phase==='ack'&&e.code===d.ticket)removeEvent(e);
- manifest.version='';offline.epoch++;refresh().catch(()=>{});
- try{await resumeAfterSbarco(wasOn);}catch(e){notify('Sbarco confermato. '+cameraMessage(e)+' Premi Avvia fotocamera per riprovare.');}
+ // The ID and passenger breakdown are durable before the operator can scan again.
+ // A timeout retries the identical ID from the outbox, including after a reload.
+ sendPending().then(()=>{
+   if(!sameGate(event)||state.lastCode!==JSON.stringify(context())+'|'+target.code||!state.token)return;
+   if(offline.events.get(event.id)?.phase==='review')result('error',action+' DA VERIFICARE',detail+' · Consulta la coda.');
+   if(offline.events.get(event.id)?.phase==='ack')result('success',action+' CONFERMATO',detail);
+   if(navigator.onLine!==false)refresh().catch(()=>{});
+ }).catch(e=>notify(e.message));
+ try{await resumeAfterSbarco(wasOn);}catch(e){notify('Sbarco salvato. '+cameraMessage(e));}
 });
-$('close').onclick=()=>guarded(async()=>{if(!state.port)throw Error('Nessun imbarco aperto.');if(unsettledGate())throw Error('Prima della chiusura attendi gli invii e verifica gli esiti di questo porto.');if(!confirm('Salvare il riepilogo di '+state.port+' e terminare questa postazione?'))return;const d=await api('close',{requestId:state.closeId});if(d.esito!=='OK')throw Error(d.esito);clearManifest();dismiss();state.revision++;await stopCamera();state.trip=null;state.port='';state.snapshot=null;show('operation',false);show('setup');notify('Riepilogo salvato nello storico.');await loadTrips();});
+$('close').onclick=()=>guarded(async()=>{if(!state.port)throw Error('Nessun imbarco aperto.');if(unsettledGate())throw Error('Prima della chiusura attendi gli invii e verifica gli esiti di questo porto.');const cancelled=state.snapshot?.departureCancelled;
+ if(!confirm(cancelled?'Chiudere la postazione per questa corsa annullata?':'Salvare il riepilogo di '+state.port+' e terminare questa postazione?'))return;
+ if(!cancelled){const d=await api('close',{requestId:state.closeId});if(d.esito!=='OK')throw Error(d.esito);}
+ clearManifest();dismiss();state.revision++;await stopCamera();state.trip=null;state.port='';state.snapshot=null;show('operation',false);show('setup');notify(cancelled?'Postazione chiusa.':'Riepilogo salvato nello storico.');await loadTrips();});
 let historyRows=[];
 function renderHistory(){
  const query=$('historySearch').value.trim().toLocaleLowerCase('it-IT');
