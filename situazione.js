@@ -145,6 +145,7 @@ function drawJourney(){
     }
     return;
   }
+  if(data.skippedPorts?.length)root.append(el('p','Scali saltati · '+data.skippedPorts.join(', '),'report-muted'));
   const localBoardings=new Map([...offline.events.values()].filter(e=>e.origin&&(e.round||1)===1&&e.phase!=='review'&&e.date===t.date&&e.corsa===t.corsa).map(e=>[e.code,e.port]));
   const tickets=data.tickets.map(original=>{
     const r={...original,boarded:original.boarded||localBoardings.get(original.id)||''};

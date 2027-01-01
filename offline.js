@@ -41,7 +41,7 @@ function queueStatus(){
   for(const e of review){
     const row=el('div'),why=labels[e.reason]||({IMBARCO_CHIUSO:'IMBARCO CHIUSO',DATI_MODIFICATI:'DATI MODIFICATI',ESITO_DA_VERIFICARE:'REGISTRAZIONE INTERROTTA'}[e.reason])||e.reason;
     row.append(el('span',(e.kind==='exit'?'Sbarco · ':e.kind==='reboard'?'Rientro · ':'Imbarco · ')+dateLabel(e.date)+' · '+e.corsa+' · '+e.port+' · '+e.code+' · '+why+(e.reason==='CORSA_ANNULLATA'?' · Verifica la presenza con il responsabile al banco. ':' ')));
-    const canReviewHere=sameGate(e)||(sameVoyage(e)&&(physicalMovement(e)||e.reason==='CORSA_ANNULLATA'));
+    const canReviewHere=sameGate(e)||(sameVoyage(e)&&(physicalMovement(e)||['CORSA_ANNULLATA','SCALO_SALTATO'].includes(e.reason)));
     if(state.operator===e.operator&&canReviewHere){
       const button=el('button','Verificato');button.onclick=()=>guarded(async()=>{
         if(!confirm('Hai verificato il biglietto '+e.code+' e la situazione del passeggero?'))return;
@@ -55,7 +55,7 @@ function queueStatus(){
   if(others.size&&state.token)list.append(el('small','Operazioni salvate per: '+[...others].join(', ')+'. Accedi con il relativo operatore.'));
 }
 function paintPending(e,render=true){
-  if(physicalMovement(e)||state.snapshot?.departureCancelled)return;
+  if(physicalMovement(e)||state.snapshot?.departureCancelled||state.snapshot?.portSkipped)return;
   const r=manifest.codes.get(ticketCode(e.code));
   if(!sameGate(e)||!r||r.id!==e.code||r.qr!==e.qr)return;
   if(r.alternate){
@@ -83,6 +83,7 @@ function mergeOffline(fresh){
 function acceptLocal(code,approval){
   if(!offline.ready)throw Error(offline.error||'Memoria locale non pronta.');
   if(manifest.context!==JSON.stringify(context())||!Array.isArray(state.snapshot?.lista))throw Error('Apri l’imbarco e scarica la lista.');
+  if(state.snapshot.portSkipped)return {esito:'SCALO_SALTATO'};
   const key=ticketCode(code);
   if(manifest.codes.has(key)&&!manifest.codes.get(key))throw Error('Codice ambiguo nella lista.');
   const r=manifest.codes.get(key);
@@ -193,6 +194,7 @@ function availableMovementCounts(person,kind){
   return kind==='reboard'?person.counts.map((v,i)=>v-n[i]):n;
 }
 function queueExit(target,counts){
+  if(state.snapshot?.portSkipped)throw Error('Scalo saltato. Seleziona un altro porto.');
   if(target.kind==='reboard'&&state.snapshot?.departureCancelled)throw Error(labels.CORSA_ANNULLATA);
   if(state.readonly||!state.token||!sameGate(target)||!offline.ready)throw Error('Postazione di imbarco non disponibile.');
   const person=exitPassenger(target.code);
